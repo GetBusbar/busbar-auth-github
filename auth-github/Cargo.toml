@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "busbar-auth-github"
+version = "1.6.0"
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The GitHub-OAuth login module for busbar. It mints the PKCE pair, declares its FETCH endpoints through `check`, and returns provider-scoped numeric user and organization identities. Hosted login requires a host that supports the plugin's PKCE and STATE exchange."
+license.workspace = true
+
+[features]
+# Test-only (`[workspace.metadata.busbar] test-only-features`): the SDK host side the plugin crate's wire golden
+# recorder drives this image over. Never in a release build.
+golden = ["busbar-plugin-sdk/host"]
+
+[dependencies]
+# The one busbar crate a plugin names is the plugin SDK. The workspace root follows the `engine-green`
+# tag; Cargo.lock pins the exact commit.
+busbar-plugin-sdk = { workspace = true, features = ["codec", "date", "http1", "json"] }
+base64 = { workspace = true }
+serde = { workspace = true }
+sonic-rs = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+jsonschema = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
