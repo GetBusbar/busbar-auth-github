@@ -58,15 +58,9 @@ pub const CLIENT_SECRET_KEY: &str = "client_secret";
 
 const SECRET_REFS: &[AbiStr] = &[abi_str(CLIENT_SECRET_KEY)];
 const REWRITES: &[Rewrite] = &[alias(ALIAS)];
-/// The need a login whose settings name a `ca_cert_pem` goes out on (it trusts that root beside
-/// the public ones).
-const NEED_ANCHORED: u32 = 0;
-/// The need every other login goes out on (the public roots only). The host refuses a need whose
-/// `trust_from` names nothing at declaration, so the anchored one of a login with no
-/// `ca_cert_pem` is never asked for a connection.
-const NEED_PUBLIC: u32 = 1;
-/// The setting the anchored need's extra trusted root comes from (a config path the host reads).
-const CA_CERT_PATH: &str = "settings.ca_cert_pem";
+/// The need every login's hops go out on; busbar's trust store (`advanced.tls`) secures it. A
+/// GHES instance behind an internal CA is listed under `advanced.tls.destinations`.
+const NEED_PUBLIC: u32 = 0;
 
 /// The reply head fields the needs keep ([`KEPT_REPLY_FIELDS`]: GitHub's rate-limit answer and its
 /// pagination), and under `KEEP_NAMED` the only ones the host hands the plugin.
@@ -77,31 +71,25 @@ const KEPT: &[AbiStr] = &[
     abi_str(KEPT_REPLY_FIELDS[3]),
 ];
 
-/// An outbound need (anchored or public, see [`need_of`]) to the IdP over the `http` transport (the scheme the http framer claims; an
+/// The outbound need to the IdP over the `http` transport (the scheme the http framer claims; an
 /// `https` target is secured by the connector), its target named per hop (token, `/user`,
-/// `/user/orgs`), bounded by a per-hop timeout, keeping exactly the [`KEPT`] reply fields, trusting
-/// `trust_from`'s root beside the public roots (`ABSENT`: the public roots only).
-const fn need(trust_from: AbiStr) -> Need {
+/// `/user/orgs`), bounded by a per-hop timeout, keeping exactly the [`KEPT`] reply fields.
+const fn need() -> Need {
     let mut n = Need::EMPTY;
     n.direction = DIRECTION_OUTBOUND;
     n.egress_class = EGRESS_DEFAULT;
     n.transport = abi_str("http");
     n.timeout_ms = crate::login::HOP_TIMEOUT_MS;
     n.keep_mode = KEEP_NAMED;
-    n.trust_from = trust_from;
     n.with_keep_response_headers(KEPT)
 }
 
-/// The needs, in index order: [`NEED_ANCHORED`], [`NEED_PUBLIC`].
-const NEEDS: &[Need] = &[need(abi_str(CA_CERT_PATH)), need(AbiStr::ABSENT)];
+/// The one need, [`NEED_PUBLIC`].
+const NEEDS: &[Need] = &[need()];
 
 /// The need `login`'s hops go out on.
-fn need_of(login: &GithubLogin) -> u32 {
-    if login.anchored() {
-        NEED_ANCHORED
-    } else {
-        NEED_PUBLIC
-    }
+fn need_of(_login: &GithubLogin) -> u32 {
+    NEED_PUBLIC
 }
 
 /// A redirect login, nothing else.

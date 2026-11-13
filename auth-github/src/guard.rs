@@ -51,10 +51,19 @@ pub fn collect_allowed_hosts(settings: &Value) -> HashSet<String> {
 }
 
 /// Whether `url` (whose normalized host is `host`) may carry a credential: `https`, or plain `http`
-/// to a loopback or private host only. [`vet_hop_url`] refuses every hop that fails it, and
+/// to a loopback host only (busbar never sends credentials in clear to any other host, private
+/// ones included). [`vet_hop_url`] refuses every hop that fails it, and
 /// [`crate::login::GithubLogin::open`] refuses a hop base that fails it, so no such config loads.
 pub(crate) fn secure_or_private(url: &str, host: &str) -> bool {
-    scheme_is(url, "https") || (host_is_private_or_loopback(host) && scheme_is(url, "http"))
+    scheme_is(url, "https") || (host_is_loopback(host) && scheme_is(url, "http"))
+}
+
+/// Whether `host` (normalized) is loopback by its spelling.
+fn host_is_loopback(host: &str) -> bool {
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    h.eq_ignore_ascii_case("localhost")
+        || h.parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Vet a hop URL: the host must be allow-listed; https for a public host (http only for a
@@ -76,7 +85,7 @@ pub fn vet_hop_url(url: &str, allowed: &HashSet<String>) -> Result<(), Refused> 
         return Err(Refused);
     }
     if !secure_or_private(url, &host) {
-        tracing::warn!(module = "github", host = ?host, "github login: hop refused, plaintext http to a public host");
+        tracing::warn!(module = "github", host = ?host, "github login: hop refused, plaintext http to a host that is not loopback");
         return Err(Refused);
     }
     if host_is_cloud_metadata(&host) {
