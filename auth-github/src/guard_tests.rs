@@ -46,10 +46,13 @@ fn a_host_the_operator_did_not_write_is_refused() {
     assert!(vet_hop_url("not a url", &a).is_err());
 }
 
+/// RED before the trust store: plain http to a PRIVATE host carried the client secret and tokens
+/// in clear. Credentials now cross in clear to loopback only (BUSBAR-3146).
 #[test]
-fn plaintext_is_only_for_private_or_loopback_hosts() {
+fn plaintext_is_only_for_loopback_hosts() {
     assert!(vet_hop_url("http://github.com/x", &allowed(&["github.com"])).is_err());
-    assert!(vet_hop_url("http://10.1.2.3/x", &allowed(&["10.1.2.3"])).is_ok());
+    assert!(vet_hop_url("http://10.1.2.3/x", &allowed(&["10.1.2.3"])).is_err());
+    assert!(vet_hop_url("https://10.1.2.3/x", &allowed(&["10.1.2.3"])).is_ok());
     assert!(vet_hop_url("http://localhost:8080/x", &allowed(&["localhost"])).is_ok());
     assert!(vet_hop_url("ftp://10.1.2.3/x", &allowed(&["10.1.2.3"])).is_err());
 }
@@ -70,7 +73,7 @@ fn a_metadata_host_is_refused_even_when_allow_listed() {
         assert!(vet_hop_url(url, &allowed(&[host])).is_err(), "{url}");
     }
     assert!(vet_hop_url("https://api.github.com/", &allowed(&["api.github.com"])).is_ok());
-    assert!(vet_hop_url("http://10.0.0.1/", &allowed(&["10.0.0.1"])).is_ok());
+    assert!(vet_hop_url("https://10.0.0.1/", &allowed(&["10.0.0.1"])).is_ok());
 }
 
 #[test]
@@ -97,11 +100,10 @@ fn headers_are_sanitised_as_1_5_5_did() {
 
 #[test]
 fn every_provider_metadata_host_is_refused_even_when_allow_listed() {
-    // Only the CGNAT address is private to the contract's net rules, so it is sent over http and
-    // reaches the metadata rule; the others go over https so the plaintext-public-host rule cannot
-    // be the one that refuses them. Each refusal must name the cloud-metadata rule.
+    // Every URL goes over https so the plaintext rule cannot be the one that refuses it. Each
+    // refusal must name the cloud-metadata rule.
     for (url, host) in [
-        ("http://100.100.100.200/", "100.100.100.200"),
+        ("https://100.100.100.200/", "100.100.100.200"),
         ("https://192.0.0.192/", "192.0.0.192"),
         ("https://metadata.internal/", "metadata.internal"),
         (
@@ -133,7 +135,7 @@ fn every_provider_metadata_host_is_refused_even_when_allow_listed() {
             cap.messages()
         );
     }
-    assert!(vet_hop_url("http://100.100.100.201/", &allowed(&["100.100.100.201"])).is_ok());
+    assert!(vet_hop_url("https://100.100.100.201/", &allowed(&["100.100.100.201"])).is_ok());
 }
 
 mod logging {

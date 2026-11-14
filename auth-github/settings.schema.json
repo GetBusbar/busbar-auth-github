@@ -47,12 +47,8 @@
       "default": true
     },
     "ca_cert_pem": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "pattern": "-----BEGIN CERTIFICATE-----",
-      "description": "Optional additional CA certificate PEM; lifecycle requires the BEGIN CERTIFICATE marker."
+      "type": "null",
+      "description": "RETIRED (refused, BUSBAR-3415): list the GHES CA in busbar's trust store, advanced.tls.destinations. busbar --migrate-config moves it."
     }
   },
   "allOf": [
