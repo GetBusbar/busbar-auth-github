@@ -84,7 +84,8 @@ pub(crate) mod guard;
     )
 )]
 pub(crate) mod login;
-pub(crate) mod reply_probe;
+// Boot-time settings reading: cold, so it carries no request-path marker.
+pub(crate) mod settings;
 
 use busbar_contract::abi::sdk::cred::{json_text_members, Cred};
 use busbar_contract::auth::{LoginHop, Principal};
@@ -256,13 +257,16 @@ pub(crate) fn is_scope_token(s: &str) -> bool {
 /// The space-delimited `scope` value: the configured scopes plus `extra` (the host's requested scopes),
 /// order preserved and de-duplicated. An extra scope that is not a valid RFC 6749 scope-token is
 /// silently dropped (defence-in-depth: the host is trusted, but a malformed scope must not reach
-/// the authorize URL). The authorize URL is built from [`scopes_of`]; this is its test oracle.
-#[cfg(test)]
-fn scope_value(cfg: &GitHubConfig, extra: &[String]) -> String {
-    let mut scopes: Vec<String> = Vec::new();
-    for s in cfg.scopes.iter().chain(extra.iter()) {
-        if is_scope_token(s) && !scopes.iter().any(|x| x == s) {
-            scopes.push(s.clone());
+/// the authorize URL).
+fn scope_value<S: AsRef<str>>(cfg: &GitHubConfig, extra: impl IntoIterator<Item = S>) -> String {
+    // A scope token holds no space, so the value written so far is searched split on spaces.
+    let mut out = String::new();
+    let mut add = |s: &str| {
+        if is_scope_token(s) && !out.split(' ').any(|x| x == s) {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(s);
         }
     };
     for s in &cfg.scopes {

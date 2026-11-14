@@ -43,9 +43,8 @@ use busbar_contract::abi::sdk::cred::{Cred, FormBody};
 use busbar_contract::abi::sdk::exchange::{Exchange as Wire, Request};
 use busbar_contract::auth::{LoginHop, Principal};
 use busbar_contract::net::scheme_is;
-use serde_json::Value;
+use foldhash::HashSet;
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::{Zeroize, Zeroizing};
@@ -110,18 +109,51 @@ impl fmt::Debug for HopRequest {
     }
 }
 
-/// `url` as the need's target (scheme and authority) and the request target (path and query),
-/// borrowed from `url` unless it has to gain its leading `/`.
-pub(crate) fn split(url: &str) -> Option<(&str, Cow<'_, str>)> {
+/// A request target: the path and query of a URL, as the request line writes it. A URL with no path
+/// is `/`, and one whose query follows the authority directly is `/` then the query; the leading
+/// `/` is a static string, so the target is the URL's own text, never rebuilt.
+#[derive(Clone, Copy)]
+pub(crate) struct Target<'a> {
+    lead: &'static str,
+    rest: &'a str,
+}
+
+impl Target<'_> {
+    /// The target's length in bytes.
+    pub(crate) fn len(&self) -> usize {
+        self.lead.len() + self.rest.len()
+    }
+
+    /// The target as the bytes the SDK request owns: one allocation of the exact size, written once.
+    fn bytes(&self) -> Vec<u8> {
+        let mut out = vec![0u8; self.len()];
+        let (lead, rest) = out.split_at_mut(self.lead.len());
+        lead.copy_from_slice(self.lead.as_bytes());
+        rest.copy_from_slice(self.rest.as_bytes());
+        out
+    }
+}
+
+/// `url` as the need's target (scheme and authority) and the request target (path and query).
+pub(crate) fn split(url: &str) -> Option<(&str, Target<'_>)> {
     let host_at = url.find("://")? + 3;
     let path_at = url[host_at..]
         .find(['/', '?'])
         .map_or(url.len(), |i| host_at + i);
     let (origin, path) = url.split_at(path_at);
-    let path = match path.as_bytes().first() {
-        None => Cow::Borrowed("/"),
-        Some(b'?') => Cow::Owned(format!("/{path}")),
-        Some(_) => Cow::Borrowed(path),
+    let target = match path.as_bytes().first() {
+        None => Target {
+            lead: "/",
+            rest: "",
+        },
+        Some(b'?') => Target {
+            lead: "/",
+            rest: path,
+        },
+        Some(_) => Target {
+            lead: "",
+            rest: path,
+        },
     };
     Some((origin, target))
 }
@@ -163,13 +195,9 @@ impl HopRequest {
             None => Vec::new(),
         };
         let request = Request {
-            method: self.method.clone().into_bytes(),
-            target: target.into_owned().into_bytes(),
-            fields: self
-                .fields
-                .iter()
-                .map(|(n, v)| (n.clone().into_bytes(), v.clone().into_bytes()))
-                .collect(),
+            method: std::mem::take(&mut self.method).into_bytes(),
+            target: target.bytes(),
+            fields,
             body: Vec::new(),
             timeout_ms: self.timeout_ms,
         };
@@ -312,18 +340,6 @@ pub trait Exchange {
     /// Send `request` (or, re-issued, answer its stored result). The first send frames the hop
     /// ([`HopRequest::wire`]), which moves the request's method and fields into the exchange.
     fn exchange(&mut self, request: &mut HopRequest) -> Fetched;
-
-    /// The wall clock now, from the host the exchange runs over (the kernel's one clock, so the
-    /// plugin reads no clock of its own); `None` when it offers no reading. Read only when the IdP
-    /// answered unavailable or rate limited, to turn its reset into a retry hint.
-    #[cfg(not(test))]
-    fn wall_now(&mut self) -> Option<SystemTime>;
-
-    /// The wall clock now: a test exchange reads the process clock.
-    #[cfg(test)]
-    fn wall_now(&mut self) -> Option<SystemTime> {
-        Some(SystemTime::now())
-    }
 }
 
 /// Where one `drive` left the login.
@@ -416,14 +432,98 @@ impl fmt::Debug for GithubLogin {
 }
 
 impl GithubLogin {
-    /// Whether the settings name an operator CA (`ca_cert_pem`; `open` refuses a blank one): the
-    /// hops then go out on the need that trusts it beside the public roots.
-    #[must_use]
-    pub fn anchored(&self) -> bool {
-        self.cfg
-            .ca_cert_pem
-            .as_deref()
-            .is_some_and(|p| !p.trim().is_empty())
+    /// Build the login from its settings and the client secret the kernel resolved from
+    /// `browser_login.client_secret`, which arrives in `OpenIn.secrets`, never in `settings`: a
+    /// `client_secret` key in the settings is refused (`deny_unknown_fields`).
+    ///
+    /// No secret (`None` or empty) is NOT a refusal: a headless-only provider has no `browser_login`
+    /// block, and a hop's `client_secret` field is then dropped. A redirect method missing its secret
+    /// is refused by the kernel.
+    ///
+    /// # Errors
+    /// Empty or invalid settings (a decoder error keeps serde's text only when it names a key, never
+    /// a value); an empty `client_id`; `fetch_orgs` with no scope that reads orgs; a base that is not
+    /// an http(s) URL with a host; a `token_base` or `api_base` on plain `http` to a host that is not
+    /// loopback or private (the hop guard would refuse every hop to it); a `ca_cert_pem` that is
+    /// blank or no PEM certificate; a `token_base` or `api_base` not written out (the hop allowlist is
+    /// built only from the URLs written in the settings, so every hop to a defaulted base would be
+    /// refused).
+    pub fn open(settings: &str, client_secret: Option<&str>) -> Result<Self, String> {
+        if settings.trim().is_empty() {
+            return Err("settings: empty: the github plugin requires client_id".to_string());
+        }
+        let cfg: GitHubConfig =
+            cred::settings(settings.as_bytes()).map_err(|e| settings_line(&e))?;
+        let raw: Value = serde_json::from_str(settings)
+            .map_err(|_| "settings: not a JSON document".to_string())?;
+        if cfg.client_id.is_empty() {
+            return Err("settings.client_id: empty".to_string());
+        }
+
+        // RFC 6749 §3.3: scope-token = 1*( %x21 / %x23-5B / %x5D-7E ).
+        for scope in &cfg.scopes {
+            if !crate::is_scope_token(scope) {
+                return Err(format!(
+                    "settings.scopes: {:?} is not a valid OAuth scope token (no spaces, quotes, backslashes or control characters)",
+                    scope
+                ));
+            }
+        }
+        if cfg.fetch_orgs
+            && !cfg
+                .scopes
+                .iter()
+                .any(|s| matches!(s.as_str(), "read:org" | "write:org" | "admin:org" | "user"))
+        {
+            return Err("settings.scopes: fetch_orgs reads /user/orgs, which needs the read:org scope (or write:org, admin:org, user): add it, or set fetch_orgs: false".to_string());
+        }
+        for (key, url) in [
+            ("api_base", &cfg.api_base),
+            ("authorize_base", &cfg.authorize_base),
+            ("token_base", &cfg.token_base),
+        ] {
+            let http = url.starts_with("https://") || url.starts_with("http://");
+            let Some(host) = busbar_contract::net::extract_normalized_host(url).filter(|_| http)
+            else {
+                return Err(format!("settings.{key}: not an http(s) URL with a host"));
+            };
+            if key != "authorize_base" && !secure_or_private(url, &host) {
+                return Err(format!(
+                    "settings.{key}: BUSBAR-3146: plain http to a host that is not loopback would \
+                     send credentials in clear, which busbar never does: use https"
+                ));
+            }
+        }
+        if cfg.ca_cert_pem.is_some() {
+            return Err(
+                "settings.ca_cert_pem: BUSBAR-3415: retired: list the GHES CA in busbar's trust \
+                 store (advanced.tls.destinations: [{match: <the GHES host>, trust_anchors: \
+                 [...]}]); busbar --migrate-config moves it"
+                    .to_string(),
+            );
+        }
+
+        for key in ["token_base", "api_base"] {
+            if raw.get(key).is_none() {
+                return Err(format!(
+                    "settings.{key}: must be written out: the hop allowlist is built only from URLs in the settings"
+                ));
+            }
+        }
+
+        let domain = IdentityDomain::from_api_base(&cfg.api_base).ok_or_else(||
+            "settings.api_base: invalid identity domain (no credentials, query, fragment or whitespace)".to_string()
+        )?;
+        let client_secret = client_secret.filter(|s| !s.is_empty()).map(|s| {
+            Cred::captured(Zeroizing::new(s.as_bytes().to_vec()))
+                .require_secure_if(scheme_is(&cfg.token_base, "https"))
+        });
+        Ok(Self {
+            cfg,
+            domain,
+            client_secret,
+            allowed_hosts: collect_allowed_hosts(&raw),
+        })
     }
 
     /// Start a login: the GitHub authorize URL.
@@ -708,13 +808,25 @@ impl GithubLogin {
         let method = std::mem::take(&mut hop.method);
         let target = std::mem::take(&mut hop.url);
 
-        // Room for `content-type`, the hop's own and the default `accept`: no regrowth.
-        let mut fields = Vec::with_capacity(hop.headers.len() + 2);
-        if !hop.form.is_empty() || sealed {
-            fields.push((
-                "content-type".to_string(),
-                "application/x-www-form-urlencoded".to_string(),
-            ));
+        // One slot per field, sized once: `content-type` when the hop has a form body, each of the
+        // hop's own headers, and the default `accept` when it set none.
+        let content_type = !hop.form.is_empty() || sealed;
+        let accepts = hop
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("accept"));
+        let mut fields = vec![
+            (Vec::new(), Vec::new());
+            usize::from(content_type) + hop.headers.len() + usize::from(!accepts)
+        ];
+        let mut slots = fields.iter_mut();
+        if content_type {
+            if let Some(slot) = slots.next() {
+                *slot = (
+                    Vec::from(*b"content-type"),
+                    Vec::from(*b"application/x-www-form-urlencoded"),
+                );
+            }
         }
         for (name, value) in std::mem::take(&mut hop.headers) {
             let (name, value) = sanitize_hop_header(name, value)?;
@@ -745,11 +857,11 @@ fn text_of(bytes: Vec<u8>) -> Zeroizing<String> {
         Ok(text) => Zeroizing::new(text),
         Err(e) => {
             let mut bytes = e.into_bytes();
-            // Bytes that are not UTF-8 always decode to an owned, re-encoded text: it is moved out.
-            let text = Zeroizing::new(match String::from_utf8_lossy(&bytes) {
-                Cow::Owned(text) => text,
-                Cow::Borrowed(text) => String::from(text),
-            });
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "error: a reply body that is not UTF-8 is re-encoded lossily once, on the error path"
+            )]
+            let text = Zeroizing::new(String::from_utf8_lossy(&bytes).into_owned());
             bytes.zeroize();
             text
         }
@@ -915,10 +1027,12 @@ fn refused_answer(
     let path = hop.path();
     let unavailable = status >= 500 || status == 429;
     if unavailable || (status == 403 && rate_limited(fields)) {
-        let retry_after = match ex.wall_now() {
-            Some(now) => retry_hint_at(fields, now),
-            None => delta_hint(fields),
-        };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "error: the wall clock is read once, only when the IdP answered unavailable or rate limited, to turn its reset into a retry hint"
+        )]
+        let now = std::time::SystemTime::now();
+        let retry_after = retry_hint_at(fields, now);
         if unavailable {
             tracing::warn!(
                 module = "github",
