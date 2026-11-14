@@ -33,10 +33,6 @@ pub use busbar_auth_github::{door, MACRO_DOOR};
         clippy::allow_attributes_without_reason
     )
 )]
-#[expect(
-    unsafe_code,
-    reason = "boot: the export macro's #[unsafe(no_mangle)] symbol is the one reviewed unsafe exemption of this crate"
-)]
 mod exported {
     busbar_contract::export_door!(busbar_auth_github::door);
 }
