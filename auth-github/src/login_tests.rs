@@ -122,6 +122,10 @@ fn body_text(r: &HopRequest) -> String {
 }
 
 impl Exchange for Script {
+    fn wall_now(&mut self) -> Option<std::time::SystemTime> {
+        Some(std::time::SystemTime::now())
+    }
+
     fn exchange(&mut self, request: &mut HopRequest) -> Fetched {
         self.issued.push(request.clone());
         if self.pend_first && !self.pended.contains(request) {

@@ -68,6 +68,7 @@ pub(crate) mod door;
 )]
 pub(crate) mod guard;
 // busbar:request-path
+pub(crate) mod cold;
 #[cfg_attr(
     not(test),
     deny(

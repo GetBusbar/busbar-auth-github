@@ -266,7 +266,7 @@ impl ReplyFields {
                             link.push_str(", ");
                             link.push('\u{fffd}');
                         }
-                        None => kept.link = Some(String::from('\u{fffd}')),
+                        None => kept.link = Some(crate::cold::unreadable_link()),
                     },
                 }
                 continue;
@@ -340,6 +340,12 @@ pub trait Exchange {
     /// Send `request` (or, re-issued, answer its stored result). The first send frames the hop
     /// ([`HopRequest::wire`]), which moves the request's method and fields into the exchange.
     fn exchange(&mut self, request: &mut HopRequest) -> Fetched;
+
+    /// The wall clock, read only when the IdP answered something that is no success, to turn a
+    /// reset time into a retry hint. `None`: no wall clock is readable.
+    fn wall_now(&mut self) -> Option<SystemTime> {
+        None
+    }
 }
 
 /// Where one `drive` left the login.
@@ -383,6 +389,8 @@ struct Callback {
     /// The unconsumed answer: status, kept fields, body and request URL (the base for relative
     /// pagination). The body is wiped when consumed, before issuing or parking the next hop.
     answer: Option<(u16, ReplyFields, Zeroizing<String>, String)>,
+    /// The wall clock read when a non-2xx answer arrived, for the retry hint it may carry.
+    wall: Option<SystemTime>,
 }
 
 impl Drop for Callback {
@@ -465,6 +473,7 @@ impl GithubLogin {
             req: Callback {
                 first,
                 answer: None,
+                wall: None,
             },
             state: FlowState::default(),
             turns: 0,
@@ -547,6 +556,9 @@ impl GithubLogin {
                         return finish(flow, LoginStep::Outage { retry_after: None });
                     }
                     let body = text_of(std::mem::take(&mut *resp.body));
+                    if !(200..300).contains(&resp.status) {
+                        flow.req.wall = ex.wall_now();
+                    }
 
                     flow.req.answer = Some((
                         resp.status,
@@ -575,7 +587,7 @@ impl GithubLogin {
         // answer that is no 2xx is the IdP not answering this hop, an outage (the host answers
         // 503, retryable); the step carries the IdP's retry hint when it gave one.
         if !(200..300).contains(&status) {
-            let turn = refused_answer(hop, status, &fields, body);
+            let turn = refused_answer(hop, status, &fields, body, flow.req.wall.take());
             flow.state = FlowState::default();
             return turn;
         }
@@ -763,11 +775,7 @@ fn text_of(bytes: Vec<u8>) -> Zeroizing<String> {
         Ok(text) => Zeroizing::new(text),
         Err(e) => {
             let mut bytes = e.into_bytes();
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "error: a reply body that is not UTF-8 is re-encoded lossily once, on the error path"
-            )]
-            let text = Zeroizing::new(String::from_utf8_lossy(&bytes).into_owned());
+            let text = Zeroizing::new(crate::cold::lossy_text(&bytes));
             bytes.zeroize();
             text
         }
@@ -923,16 +931,20 @@ fn loggable(code: &str) -> &str {
 /// * `/user`, `/user/orgs`: a 401 (the token is not accepted) is declined; a 403 that is GitHub's
 ///   rate limit is an outage carrying its retry hint; any other 403 on `/user/orgs` is the token
 ///   lacking `read:org`, the operator's to fix (an outage, at warn); anything else is an outage.
-fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str) -> Turn {
+fn refused_answer(
+    hop: Hop,
+    status: u16,
+    fields: &ReplyFields,
+    body: &str,
+    now: Option<SystemTime>,
+) -> Turn {
     let path = hop.path();
     let unavailable = status >= 500 || status == 429;
     if unavailable || (status == 403 && rate_limited(fields)) {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "error: the wall clock is read once, only when the IdP answered unavailable or rate limited, to turn its reset into a retry hint"
-        )]
-        let now = std::time::SystemTime::now();
-        let retry_after = retry_hint_at(fields, now);
+        let retry_after = match now {
+            Some(at) => retry_hint_at(fields, at),
+            None => delta_hint(fields),
+        };
         if unavailable {
             tracing::warn!(
                 module = "github",
