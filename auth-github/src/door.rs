@@ -17,7 +17,7 @@
 //!   reached (an authorization code redeems once).
 //! * `verify` and the outbound ops are not served (the tail states only `CAP_LOGIN`): REFUSED.
 
-use std::collections::HashMap;
+use foldhash::{HashMap, HashMapExt};
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::task::Poll;

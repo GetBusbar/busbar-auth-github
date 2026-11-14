@@ -38,6 +38,7 @@ repository = "https://github.com/GetBusbar/busbar-auth-github"
 needless_update = "allow"
 
 [workspace.dependencies]
+foldhash = "0.2"
 busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "92601152796081efe686ee2b211d3eed20eff7a1" }
 busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "92601152796081efe686ee2b211d3eed20eff7a1" }
 "busbar-core-connector" = { "features" = ["test-support"], "git" = "https://github.com/GetBusbar/busbar", "rev" = "767e236d8b98e04805366b11dac31446d7723dba" }
