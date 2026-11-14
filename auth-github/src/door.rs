@@ -17,7 +17,7 @@
 //!   reached (an authorization code redeems once).
 //! * `verify` and the outbound ops are not served (the tail states only `CAP_LOGIN`): REFUSED.
 
-use std::collections::HashMap;
+use foldhash::HashMap;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::task::Poll;
@@ -246,7 +246,7 @@ impl Life for Github {
     fn open(settings: &[u8], secrets: &[&[u8]], _generation: u64) -> Result<Self, Refusal> {
         let instance = Self {
             login: RwLock::new(Arc::new(login_from(settings, secrets)?)),
-            answered: Mutex::new(HashMap::new()),
+            answered: Mutex::new(HashMap::default()),
         };
         warn_without_secret(secrets, "opened");
         Ok(instance)
