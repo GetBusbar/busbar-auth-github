@@ -91,9 +91,9 @@ pub(crate) mod settings;
 
 use busbar_contract::abi::sdk::cred::{json_text_members, Cred};
 use busbar_contract::auth::{LoginHop, Principal};
+use busbar_contract::secure::SecureVec;
 use serde::Deserialize;
 use serde_json::Value;
-use zeroize::Zeroizing;
 
 /// The default OAuth scopes requested: `read:org` (to enumerate the caller's org memberships → groups)
 /// and `read:user` (the profile `/user` read). Operators can override via `scopes`; the door asks
@@ -574,9 +574,9 @@ pub(crate) fn parse_access_token(body: &str) -> Option<Cred> {
         if token_type.is_some_and(|t| !t.eq_ignore_ascii_case("bearer")) {
             return None;
         }
-        return token.filter(|t| !t.is_empty()).map(|mut token| {
-            Cred::captured(Zeroizing::new(std::mem::take(&mut *token).into_bytes()))
-        });
+        return token
+            .filter(|t| !t.is_empty())
+            .map(|token| Cred::captured(token.into_bytes()));
     }
     let mut token = None;
     for pair in trimmed.split('&') {
@@ -599,14 +599,14 @@ pub(crate) fn parse_access_token(body: &str) -> Option<Cred> {
 /// Minimal `application/x-www-form-urlencoded` value decode (`+` → space, `%XX` → byte), into a
 /// buffer wiped on drop, sized once so no growth leaves a copy behind. Sufficient for a GitHub
 /// access token / scope value; not a general-purpose decoder.
-fn form_decode(s: &str) -> Zeroizing<Vec<u8>> {
+fn form_decode(s: &str) -> SecureVec {
     let bytes = s.as_bytes();
-    let mut out = Zeroizing::new(Vec::with_capacity(bytes.len()));
+    let mut out = SecureVec::with_capacity(bytes.len()).unwrap_or_default();
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
             b'+' => {
-                busbar_contract::secure::append(&mut out, b" ");
+                out.extend_from_slice(b" ");
                 i += 1;
             }
             b'%' if i + 2 < bytes.len() => {
@@ -614,17 +614,17 @@ fn form_decode(s: &str) -> Zeroizing<Vec<u8>> {
                 let lo = (bytes[i + 2] as char).to_digit(16);
                 match (hi, lo) {
                     (Some(h), Some(l)) => {
-                        busbar_contract::secure::append(&mut out, &[(h * 16 + l) as u8]);
+                        out.extend_from_slice(&[(h * 16 + l) as u8]);
                         i += 3;
                     }
                     _ => {
-                        busbar_contract::secure::append(&mut out, &[bytes[i]]);
+                        out.extend_from_slice(&[bytes[i]]);
                         i += 1;
                     }
                 }
             }
             b => {
-                busbar_contract::secure::append(&mut out, &[b]);
+                out.extend_from_slice(&[b]);
                 i += 1;
             }
         }

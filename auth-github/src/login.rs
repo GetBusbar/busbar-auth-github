@@ -1074,7 +1074,7 @@ fn github_error(body: &str) -> Option<Cow<'_, str>> {
             }
             // Decoded bytes that are not UTF-8 are no loggable code (`loggable` prints them as
             // unrecognised, as it does the U+FFFD they would read as).
-            match String::from_utf8(std::mem::take(&mut *crate::form_decode(v))) {
+            match String::from_utf8(crate::form_decode(v).into_vec()) {
                 Ok(code) => Cow::Owned(code),
                 Err(_) => Cow::Borrowed("\u{fffd}"),
             }

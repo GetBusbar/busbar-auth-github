@@ -12,7 +12,6 @@ use busbar_contract::abi::sdk::cred::{self, Cred, SettingsError};
 use busbar_contract::net::{extract_normalized_host, scheme_is};
 use foldhash::HashSet;
 use serde_json::Value;
-use zeroize::Zeroizing;
 
 /// A settings decoder error as the contract's instance-relative line: `settings.<path>: <reason>`
 /// (`settings: <reason>` for the document), every value in it written `***`.
@@ -140,7 +139,7 @@ impl GithubLogin {
             "settings.api_base: invalid identity domain (no credentials, query, fragment or whitespace)".to_string()
         )?;
         let client_secret = client_secret.filter(|s| !s.is_empty()).map(|s| {
-            Cred::captured(Zeroizing::new(s.as_bytes().to_vec()))
+            Cred::captured(busbar_contract::secure::SecureVec::from(s.as_bytes()))
                 .require_secure_if(scheme_is(&cfg.token_base, "https"))
         });
         Ok(Self {
