@@ -17,7 +17,7 @@
 //!   reached (an authorization code redeems once).
 //! * `verify` and the outbound ops are not served (the tail states only `CAP_LOGIN`): REFUSED.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::task::Poll;
@@ -136,18 +136,69 @@ pub const STATEMENT: Statement = with_tail(
 /// The most short answers kept for their retry at once.
 const ANSWERED_MAX: usize = 1024;
 
-/// The identities short answers reached, by the ticket whose retry they wait for, each stamped with
-/// when it was kept.
-type Answered = HashMap<Ticket, (Instant, Principal)>;
-
 /// How long a short answer waits for its retry: an entry older is dropped on the next access.
 const ANSWERED_TTL: Duration = Duration::from_secs(10 * 60);
 
+/// The identities short answers reached, by the ticket whose retry they wait for, each stamped with
+/// when it was kept. The entries are also ordered by that stamp (then by arrival), so the stale ones
+/// and the oldest one are always at the front: expiry and eviction pop from it, never sweep the map.
+#[derive(Default)]
+pub(crate) struct Answered {
+    by_ticket: foldhash::HashMap<Ticket, (Instant, u64)>,
+    by_age: BTreeMap<(Instant, u64), (Ticket, Principal)>,
+    arrivals: u64,
+}
+
+impl Answered {
+    /// An empty store.
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// How many identities are kept.
+    pub(crate) fn len(&self) -> usize {
+        self.by_ticket.len()
+    }
+
+    /// Whether none is kept.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.by_ticket.is_empty()
+    }
+
+    /// Whether an identity is kept for `ticket`.
+    pub(crate) fn contains_key(&self, ticket: &Ticket) -> bool {
+        self.by_ticket.contains_key(ticket)
+    }
+
+    /// Drop the identity kept for `ticket`, returning it.
+    fn remove(&mut self, ticket: &Ticket) -> Option<Principal> {
+        let age = self.by_ticket.remove(ticket)?;
+        self.by_age.remove(&age).map(|(_, p)| p)
+    }
+
+    /// Drop the oldest identity, if any.
+    fn evict_oldest(&mut self) -> bool {
+        let Some(entry) = self.by_age.first_entry() else {
+            return false;
+        };
+        let (ticket, _) = entry.remove();
+        self.by_ticket.remove(&ticket);
+        true
+    }
+}
+
 /// Drop every entry older than [`ANSWERED_TTL`] at `now`.
 fn sweep(map: &mut Answered, now: Instant) -> usize {
-    let before = map.len();
-    map.retain(|_, (at, _)| now.saturating_duration_since(*at) <= ANSWERED_TTL);
-    before - map.len()
+    let mut dropped = 0;
+    while let Some(entry) = map.by_age.first_entry() {
+        if now.saturating_duration_since(entry.key().0) <= ANSWERED_TTL {
+            break;
+        }
+        let (ticket, _) = entry.remove();
+        map.by_ticket.remove(&ticket);
+        dropped += 1;
+    }
+    dropped
 }
 
 /// The identity a short answer reached for `ticket`, taken for its retry, if it is not stale.
@@ -155,7 +206,7 @@ fn take(map: &mut Answered, now: Instant, ticket: Ticket) -> Option<Principal> {
     if !map.is_empty() {
         sweep(map, now);
     }
-    map.remove(&ticket).map(|(_, p)| p)
+    map.remove(&ticket)
 }
 
 /// Keep `p` for `ticket`'s retry, at most `max` at once: entries past [`ANSWERED_TTL`] go first;
@@ -163,14 +214,14 @@ fn take(map: &mut Answered, now: Instant, ticket: Ticket) -> Option<Principal> {
 /// must survive).
 fn keep(map: &mut Answered, max: usize, at: Instant, ticket: Ticket, p: Principal) -> usize {
     let mut evicted = if map.is_empty() { 0 } else { sweep(map, at) };
-    if map.len() >= max && !map.contains_key(&ticket) {
-        let oldest = map.iter().min_by_key(|(_, (at, _))| *at).map(|(t, _)| *t);
-        if let Some(oldest) = oldest {
-            map.remove(&oldest);
-            evicted += 1;
-        }
+    if map.len() >= max && !map.contains_key(&ticket) && map.evict_oldest() {
+        evicted += 1;
     }
-    map.insert(ticket, (at, p));
+    map.remove(&ticket);
+    map.arrivals += 1;
+    let age = (at, map.arrivals);
+    map.by_ticket.insert(ticket, age);
+    map.by_age.insert(age, (ticket, p));
     evicted
 }
 
@@ -217,9 +268,10 @@ fn login_from(settings: &[u8], secrets: &[&[u8]]) -> Result<GithubLogin, Refusal
         std::str::from_utf8(settings).map_err(|_| Refusal::failed("settings: not UTF-8"))?;
     let secret = match secrets.first() {
         None => None,
-        Some(s) => Some(std::str::from_utf8(s).map_err(|_| {
-            Refusal::failed(format!("secrets: `{CLIENT_SECRET_KEY}` is not UTF-8"))
-        })?),
+        Some(s) => Some(
+            std::str::from_utf8(s)
+                .map_err(|_| Refusal::failed("secrets: `client_secret` is not UTF-8"))?,
+        ),
     };
     GithubLogin::open(settings, secret).map_err(Refusal::failed)
 }
@@ -246,7 +298,7 @@ impl Life for Github {
     fn open(settings: &[u8], secrets: &[&[u8]], _generation: u64) -> Result<Self, Refusal> {
         let instance = Self {
             login: RwLock::new(Arc::new(login_from(settings, secrets)?)),
-            answered: Mutex::new(HashMap::new()),
+            answered: Mutex::new(Answered::new()),
         };
         warn_without_secret(secrets, "opened");
         Ok(instance)
@@ -315,19 +367,17 @@ impl SafeSlot for Begin {
                 "begin_login: redirect_uri, state and code_challenge are required UTF-8",
             ));
         };
-        let mut requested = Vec::new();
-        for scope in input.scopes().iter() {
-            let Some(scope) = text(scope) else {
-                return out.fail(Refusal::failed(
-                    "begin_login: a requested scope is absent or not UTF-8",
-                ));
-            };
-            requested.push(scope.to_owned());
+        if input.scopes().iter().any(|scope| text(scope).is_none()) {
+            return out.fail(Refusal::failed(
+                "begin_login: a requested scope is absent or not UTF-8",
+            ));
         }
-        let url = h
-            .life()
-            .login()
-            .begin_login(redirect_uri, state, challenge, &requested);
+        let url = h.life().login().begin_login(
+            redirect_uri,
+            state,
+            challenge,
+            input.scopes().iter().filter_map(text),
+        );
         out.set(|o| &o.shape, BEGIN_AUTHORIZE);
         out.lease_str(|o| &o.authorize_url, h.leases(), url);
         Outcome::Ready
@@ -366,21 +416,21 @@ struct Over<'c, 'h> {
 }
 
 impl Exchange for Over<'_, '_> {
-    fn exchange(&mut self, request: &HopRequest) -> Fetched {
-        let Some((origin, _)) = split(&request.target) else {
+    fn exchange(&mut self, request: &mut HopRequest) -> Fetched {
+        if split(&request.target).is_none() {
             tracing::warn!(
                 module = "github",
                 "github login: a hop URL has no scheme and authority to send it to"
             );
             return Fetched::Unreachable;
-        };
+        }
         if self.wire.is_none() {
             match request.wire(MAX_HOP_REPLY_BYTES) {
                 Some(w) => *self.wire = Some(w),
                 None => return Fetched::Unreachable,
             }
         }
-        let Some(wire) = self.wire.as_mut() else {
+        let (Some(wire), Some((origin, _))) = (self.wire.as_mut(), split(&request.target)) else {
             return Fetched::Unreachable;
         };
         match exchange(&mut self.c, wire, self.need, Some(origin)) {
@@ -393,12 +443,7 @@ impl Exchange for Over<'_, '_> {
                         let mut reply = Zeroizing::new(reply);
                         Fetched::Ready(HopResponse {
                             status: reply.status,
-                            fields: ReplyFields::kept(
-                                reply
-                                    .fields
-                                    .iter()
-                                    .map(|(n, v)| (n.as_slice(), v.as_slice())),
-                            ),
+                            fields: ReplyFields::kept(std::mem::take(&mut reply.fields)),
                             body: Zeroizing::new(std::mem::take(&mut reply.body)),
                         })
                     }
@@ -417,7 +462,7 @@ impl Exchange for Over<'_, '_> {
 struct Unarmed;
 
 impl Exchange for Unarmed {
-    fn exchange(&mut self, _: &HopRequest) -> Fetched {
+    fn exchange(&mut self, _: &mut HopRequest) -> Fetched {
         tracing::warn!(
             module = "github",
             "github login: no connector lent: the instance's outbound http need was not granted"
@@ -439,7 +484,12 @@ fn identify(
     if outcome == Outcome::Failed {
         let evicted = {
             let mut answered = g.answered();
-            keep(&mut answered, ANSWERED_MAX, Instant::now(), ticket, p)
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "error: the clock is read only when the host's buffer was too short and the identity is kept for its retry"
+            )]
+            let at = Instant::now();
+            keep(&mut answered, ANSWERED_MAX, at, ticket, p)
         };
         warn_evicted(evicted);
     }
@@ -474,10 +524,19 @@ impl SafeSlot for Complete {
         let buf = input.out_buf();
         let (reached, expired) = {
             let mut answered = g.answered();
-            let before = answered.len();
-            let reached = take(&mut answered, Instant::now(), ticket);
-            let expired = before - answered.len() - usize::from(reached.is_some());
-            (reached, expired)
+            if answered.is_empty() {
+                (None, 0)
+            } else {
+                let before = answered.len();
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "error: the clock is read only while a short answer waits for its retry, to expire the stale ones"
+                )]
+                let now = Instant::now();
+                let reached = take(&mut answered, now, ticket);
+                let expired = before - answered.len() - usize::from(reached.is_some());
+                (reached, expired)
+            }
         };
         warn_evicted(expired);
         if let Some(p) = reached {
