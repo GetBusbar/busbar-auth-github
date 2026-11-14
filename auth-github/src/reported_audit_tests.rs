@@ -213,8 +213,8 @@ fn uppercase_same_origin_pagination_keeps_the_bearer_and_all_roles() {
 #[test]
 fn a_rendered_secret_only_form_has_its_content_type_and_sealed_value() {
     let hop = LoginHop {
-        method: "POST".into(),
-        url: TOKEN_URL.into(),
+        method: "POST".to_string(),
+        url: TOKEN_URL.to_string(),
         form: Vec::new(),
         secret_form_field: Some("client_secret".into()),
         headers: Vec::new(),
@@ -232,7 +232,7 @@ fn a_rendered_secret_only_form_has_its_content_type_and_sealed_value() {
 fn malformed_hop_methods_are_explained_refusals_without_rendering_secrets() {
     for method in ["", "GE T", "GET\r\nX: injected"] {
         let hop = LoginHop {
-            method: method.into(),
+            method: method.to_string(),
             url: TOKEN_URL.into(),
             form: Vec::new(),
             secret_form_field: Some("client_secret".into()),
