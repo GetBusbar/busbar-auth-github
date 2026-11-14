@@ -43,11 +43,11 @@ use busbar_contract::abi::sdk::cred::{Cred, FormBody};
 use busbar_contract::abi::sdk::exchange::{Exchange as Wire, Request};
 use busbar_contract::auth::{LoginHop, Principal};
 use busbar_contract::net::scheme_is;
+use busbar_contract::secure::{SecureString, SecureVec};
 use foldhash::HashSet;
 use std::borrow::Cow;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
-use zeroize::{Zeroize, Zeroizing};
 
 /// The per-hop request timeout.
 pub const HOP_TIMEOUT_MS: u64 = 10_000;
@@ -251,7 +251,7 @@ impl ReplyFields {
         let mut kept = Self::default();
         for (name, value) in fields {
             let name: &[u8] = name.as_ref();
-            let mut value: Zeroizing<Vec<u8>> = Zeroizing::new(value.into());
+            let mut value = SecureVec::from(Into::<Vec<u8>>::into(value));
             if name.eq_ignore_ascii_case(b"link") {
                 match std::str::from_utf8(&value) {
                     Ok(text) => match &mut kept.link {
@@ -289,8 +289,8 @@ impl ReplyFields {
 }
 
 /// `bytes` known to be UTF-8, moved out of its wiping owner as the text it is.
-fn take_text(bytes: &mut Zeroizing<Vec<u8>>) -> String {
-    String::from_utf8(std::mem::take(&mut **bytes)).unwrap_or_default()
+fn take_text(bytes: &mut SecureVec) -> String {
+    String::from_utf8(std::mem::take(bytes).into_vec()).unwrap_or_default()
 }
 
 /// `text` without its leading and trailing whitespace, trimmed in place.
@@ -305,15 +305,25 @@ fn trimmed(mut text: String) -> String {
 }
 
 /// What the far end answered.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct HopResponse {
     /// The HTTP status.
     pub status: u16,
     /// The header fields the step machine reads ([`ReplyFields`]).
     pub fields: ReplyFields,
     /// The body bytes, wiped on drop: the token response carries the access token.
-    pub body: Zeroizing<Vec<u8>>,
+    pub body: SecureVec,
 }
+
+impl PartialEq for HopResponse {
+    fn eq(&self, other: &Self) -> bool {
+        self.status == other.status
+            && self.fields == other.fields
+            && self.body.as_slice() == other.body.as_slice()
+    }
+}
+
+impl Eq for HopResponse {}
 
 impl fmt::Debug for HopResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -388,7 +398,7 @@ struct Callback {
     first: Option<LoginHop>,
     /// The unconsumed answer: status, kept fields, body and request URL (the base for relative
     /// pagination). The body is wiped when consumed, before issuing or parking the next hop.
-    answer: Option<(u16, ReplyFields, Zeroizing<String>, String)>,
+    answer: Option<(u16, ReplyFields, SecureString, String)>,
     /// The wall clock read when a non-2xx answer arrived, for the retry hint it may carry.
     wall: Option<SystemTime>,
 }
@@ -555,7 +565,7 @@ impl GithubLogin {
                         );
                         return finish(flow, LoginStep::Outage { retry_after: None });
                     }
-                    let body = text_of(std::mem::take(&mut *resp.body));
+                    let body = text_of(std::mem::take(&mut resp.body).into_vec());
                     if !(200..300).contains(&resp.status) {
                         flow.req.wall = ex.wall_now();
                     }
@@ -773,14 +783,12 @@ impl GithubLogin {
 
 /// A reply body as text, moved, never copied: valid UTF-8 is the buffer itself; otherwise the
 /// lossy text, the bytes it was read from wiped.
-fn text_of(bytes: Vec<u8>) -> Zeroizing<String> {
+fn text_of(bytes: Vec<u8>) -> SecureString {
     match String::from_utf8(bytes) {
-        Ok(text) => Zeroizing::new(text),
+        Ok(text) => SecureString::from(text),
         Err(e) => {
-            let mut bytes = e.into_bytes();
-            let text = Zeroizing::new(crate::cold::lossy_text(&bytes));
-            bytes.zeroize();
-            text
+            let bytes = SecureVec::from(e.into_bytes());
+            SecureString::from(crate::cold::lossy_text(&bytes))
         }
     }
 }
@@ -1164,7 +1172,7 @@ fn finish(flow: &mut LoginFlow, step: LoginStep, keep: Keep) -> LoginStep {
 /// the code and the verifier, in the contract's plain `String`s. Its headers are public.
 fn wipe_hop(hop: &mut LoginHop) {
     for (_, v) in &mut hop.form {
-        v.zeroize();
+        drop(SecureString::from(std::mem::take(v)));
     }
 }
 

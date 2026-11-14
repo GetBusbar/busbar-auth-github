@@ -41,12 +41,12 @@ use busbar_contract::abi::sdk::exchange::{exchange, Exchange as Wire};
 use busbar_contract::abi::sdk::life::{Held, Life, Refreshed, Refusal};
 use busbar_contract::abi::sdk::{Instance, Lent, Out, SafeSlot};
 use busbar_contract::auth::Principal;
+use busbar_contract::secure::SecureVec;
 
 use crate::login::{
     split, Exchange, Fetched, GithubLogin, HopRequest, HopResponse, LoginFlow, LoginStep,
     ReplyFields, KEPT_REPLY_FIELDS, MAX_HOP_REPLY_BYTES,
 };
-use zeroize::Zeroizing;
 
 /// The plugin's name (the manifest name).
 pub const NAME: &str = "busbar-auth-github";
@@ -449,12 +449,13 @@ impl Exchange for Over<'_, '_> {
                 *self.wire = None;
                 *self.base = self.c.issued();
                 match answer {
-                    Ok(reply) => {
-                        let mut reply = Zeroizing::new(reply);
+                    Ok(mut reply) => {
+                        // The reason is wiped as it drops; the fields and body move on into wiping holders.
+                        drop(reply.reason.take().map(SecureVec::from));
                         Fetched::Ready(HopResponse {
                             status: reply.status,
                             fields: ReplyFields::kept(std::mem::take(&mut reply.fields)),
-                            body: Zeroizing::new(std::mem::take(&mut reply.body)),
+                            body: SecureVec::from(std::mem::take(&mut reply.body)),
                         })
                     }
 
@@ -612,7 +613,7 @@ mod table {
     use super::{Begin, Complete, Github, NotServed};
     use busbar_contract::abi::auth::{
         FieldsIn, FieldsOut, IdentifyOut, OpenOutboundIn, OpenOutboundOut, OutboundReadyIn,
-        OutboundReadyOut, VerifyIn,
+        OutboundReadyOut, ServeIn, ServeOut, VerifyIn,
     };
     use busbar_contract::abi::sdk::Safe;
 
@@ -627,6 +628,7 @@ mod table {
             open_outbound: Safe<NotServed<OpenOutboundIn, OpenOutboundOut>>,
             outbound_ready: Safe<NotServed<OutboundReadyIn, OutboundReadyOut>>,
             fields: Safe<NotServed<FieldsIn, FieldsOut>>,
+            serve: Safe<NotServed<ServeIn, ServeOut>>,
         },
     }
 }
