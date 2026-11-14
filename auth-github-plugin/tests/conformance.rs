@@ -136,15 +136,11 @@ fn dropped(d: &Dispatcher) -> Plugin<Auth> {
 
 fn json(bytes: &[u8]) -> Blob {
     // SAFETY: the caller keeps `bytes` alive across the call that reads the blob.
-    #[allow(unused_unsafe)]
-    unsafe {
-        Blob::from_raw_parts(bytes.as_ptr(), bytes.len(), BLOB_JSON, 0)
-    }
+    unsafe { Blob::from_raw_parts(bytes.as_ptr(), bytes.len(), BLOB_JSON, 0) }
 }
 
 fn secret_blob(bytes: &[u8]) -> Blob {
     // SAFETY: the caller keeps `bytes` alive across the call that reads the blob.
-    #[allow(unused_unsafe)]
     unsafe {
         Blob::from_raw_parts(
             bytes.as_ptr(),
@@ -341,7 +337,6 @@ fn begin_login(p: &Plugin<Auth>) -> Vec<String> {
     let url = if url.is_absent() {
         String::new()
     } else {
-        #[allow(unused_unsafe)]
         String::from_utf8_lossy(unsafe { url.bytes() }).into_owned()
     };
     vec![
@@ -390,7 +385,6 @@ fn begin_with(
     let url = if url.is_absent() {
         None
     } else {
-        #[allow(unused_unsafe)]
         Some(String::from_utf8_lossy(unsafe { url.bytes() }).into_owned())
     };
     let spoken = spelled(&c);
