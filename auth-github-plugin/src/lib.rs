@@ -12,12 +12,8 @@
 //! exemption (a `forbid` cannot be lifted for it). The logic crate is `#![forbid(unsafe_code)]` and
 //! exports nothing, so a build that links it carries no door symbol.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 pub use busbar_auth_github::{door, MACRO_DOOR};
 
-/// The exported door: the macro's `#[no_mangle]` symbol is the one exemption.
-#[allow(unsafe_code)]
-mod exported {
-    busbar_contract::export_door!(busbar_auth_github::door);
-}
+busbar_contract::export_door!(busbar_auth_github::door);
