@@ -1131,6 +1131,11 @@ fn wipe_hop(hop: &mut LoginHop) {
     }
 }
 
+// The settings document as the login tests read and edit it (the login itself reads its settings
+// through `crate::settings`).
+#[cfg(test)]
+use serde_json::Value;
+
 #[cfg(test)]
 #[path = "login_tests.rs"]
 mod tests;
