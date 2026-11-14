@@ -54,7 +54,7 @@ pub const NAME: &str = "busbar-auth-github";
 pub const ALIAS: &str = "github";
 /// The settings key whose value is the client secret's reference; the kernel resolves it into
 /// `OpenIn.secrets[0]`.
-pub const CLIENT_SECRET_KEY: &str = "client_secret";
+pub(crate) const CLIENT_SECRET_KEY: &str = "client_secret";
 
 const SECRET_REFS: &[AbiStr] = &[abi_str(CLIENT_SECRET_KEY)];
 const REWRITES: &[Rewrite] = &[alias(ALIAS)];
