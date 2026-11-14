@@ -259,6 +259,7 @@ pub(crate) fn is_scope_token(s: &str) -> bool {
 /// order preserved and de-duplicated. An extra scope that is not a valid RFC 6749 scope-token is
 /// silently dropped (defence-in-depth: the host is trusted, but a malformed scope must not reach
 /// the authorize URL).
+#[cfg(test)]
 fn scope_value<S: AsRef<str>>(cfg: &GitHubConfig, extra: impl IntoIterator<Item = S>) -> String {
     // A scope token holds no space, so the value written so far is searched split on spaces.
     let mut out = String::new();
@@ -604,7 +605,7 @@ fn form_decode(s: &str) -> Zeroizing<Vec<u8>> {
     while i < bytes.len() {
         match bytes[i] {
             b'+' => {
-                busbar_contract::secure::append(&mut out, &[b' ']);
+                busbar_contract::secure::append(&mut out, b" ");
                 i += 1;
             }
             b'%' if i + 2 < bytes.len() => {

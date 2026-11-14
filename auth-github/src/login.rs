@@ -495,7 +495,7 @@ impl GithubLogin {
         loop {
             let mut request = match flow.inflight.take() {
                 Some(parked) => parked,
-                None => match self.step(flow, ex) {
+                None => match self.step(flow) {
                     Turn::Identify(p) => return finish(flow, LoginStep::Identity(p)),
                     Turn::Decline => return finish(flow, LoginStep::BadCredential),
 
@@ -560,7 +560,7 @@ impl GithubLogin {
     }
 
     /// The `complete_login` step machine, over the flow's own state.
-    fn step(&self, flow: &mut LoginFlow, ex: &mut dyn Exchange) -> Turn {
+    fn step(&self, flow: &mut LoginFlow) -> Turn {
         let Some((status, fields, body, request_url)) = flow.req.answer.take() else {
             let Some(first) = flow.req.first.take() else {
                 tracing::info!(module = "github", "github login: declined, the callback lacks its code, redirect_uri or code_verifier (or one is empty)");
