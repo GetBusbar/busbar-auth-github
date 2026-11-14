@@ -9,10 +9,10 @@
 //! reference) and runs the token exchange and the `/user` and `/user/orgs` reads over its own need.
 //!
 //! This crate is `deny`, not `forbid`: the export macro's `#[unsafe(no_mangle)]` is the one reviewed
-//! exemption (a `forbid` cannot be lifted for it). The logic crate is `#![forbid(unsafe_code)]` and
+//! exemption (a `forbid` cannot be lifted for it). The logic crate is `#![deny(unsafe_code)]` and
 //! exports nothing, so a build that links it carries no door symbol.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub use busbar_auth_github::{door, MACRO_DOOR};
 
