@@ -21,9 +21,7 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::task::Poll;
-#[cfg(test)]
-use std::time::Instant;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use busbar_contract::abi::auth::{
     AuthTail, BeginLoginIn, BeginLoginOut, CompleteLoginIn, IdentifyOut, IdentityBuf,
@@ -37,7 +35,7 @@ use busbar_contract::abi::mechanism::door::{Rewrite, Statement};
 use busbar_contract::abi::mechanism::ticket::Ticket;
 use busbar_contract::abi::sdk::auth_door::with_tail;
 use busbar_contract::abi::sdk::auth_kit::{login_identity, login_outage};
-use busbar_contract::abi::sdk::conn::{Connector, Host};
+use busbar_contract::abi::sdk::conn::Connector;
 use busbar_contract::abi::sdk::door::{abi_str, alias, statement, AbiIn, AbiOut};
 use busbar_contract::abi::sdk::exchange::{exchange, Exchange as Wire};
 use busbar_contract::abi::sdk::life::{Held, Life, Refreshed, Refusal};
@@ -192,7 +190,7 @@ fn sweep(map: &mut Answered, now: Instant) -> usize {
 }
 
 /// The identity a short answer reached for `ticket`, taken for its retry, if it is not stale.
-fn take<T: Stamp>(map: &mut Answered<T>, now: T, ticket: Ticket) -> Option<Principal> {
+fn take(map: &mut Answered, now: Instant, ticket: Ticket) -> Option<Principal> {
     if !map.is_empty() {
         sweep(map, now);
     }
@@ -202,7 +200,7 @@ fn take<T: Stamp>(map: &mut Answered<T>, now: T, ticket: Ticket) -> Option<Princ
 /// Keep `p` for `ticket`'s retry, at most `max` at once: entries past [`ANSWERED_TTL`] go first;
 /// at the cap the OLDEST entry goes, never the rest (an in-flight short answer awaiting its retry
 /// must survive).
-fn keep<T: Stamp>(map: &mut Answered<T>, max: usize, at: T, ticket: Ticket, p: Principal) -> usize {
+fn keep(map: &mut Answered, max: usize, at: Instant, ticket: Ticket, p: Principal) -> usize {
     let mut evicted = if map.is_empty() { 0 } else { sweep(map, at) };
     if map.len() >= max && !map.contains_key(&ticket) && map.evict_oldest() {
         evicted += 1;
@@ -460,17 +458,12 @@ impl Exchange for Unarmed {
         );
         Fetched::Unreachable
     }
-
-    fn wall_now(&mut self) -> Option<SystemTime> {
-        None
-    }
 }
 
 /// Write `p` into the host's identity buffer and answer READY, or answer the short FAILED (every
 /// `needed_*` at its full size), keeping `p` for the retry on `ticket`.
 fn identify(
     g: &Github,
-    host: Option<&Host<busbar_contract::plugin::markers::AuthKind>>,
     ticket: Ticket,
     p: Principal,
     buf: Lent<'_, IdentityBuf>,
@@ -478,7 +471,6 @@ fn identify(
 ) -> Outcome {
     let outcome = login_identity(&p, buf, out);
     if outcome == Outcome::Failed {
-        let read = host_mono(host, ticket);
         let evicted = {
             let mut answered = g.answered();
             #[expect(
@@ -537,7 +529,7 @@ impl SafeSlot for Complete {
         };
         warn_evicted(expired);
         if let Some(p) = reached {
-            return identify(g, h.host(), ticket, p, buf, &mut out);
+            return identify(g, ticket, p, buf, &mut out);
         }
         let mut parked = match instance.resume::<Parked>() {
             Some(p) => *p,
@@ -573,7 +565,7 @@ impl SafeSlot for Complete {
                 instance.park(parked);
                 Outcome::Pending
             }
-            LoginStep::Identity(p) => identify(g, h.host(), ticket, p, buf, &mut out),
+            LoginStep::Identity(p) => identify(g, ticket, p, buf, &mut out),
             LoginStep::Outage { retry_after } => login_outage(retry_after, buf, &mut out),
             LoginStep::BadCredential => {
                 out.set(|o| &o.verdict, LOGIN_BAD_CREDENTIAL);

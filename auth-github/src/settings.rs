@@ -114,26 +114,16 @@ impl GithubLogin {
             };
             if key != "authorize_base" && !secure_or_private(url, &host) {
                 return Err(format!(
-                    "settings.{key}: plain http to a host that is not loopback or private: use https"
+                    "settings.{key}: BUSBAR-3146: plain http to a host that is not loopback would \
+                     send credentials in clear, which busbar never does: use https"
                 ));
             }
         }
-        if cfg
-            .ca_cert_pem
-            .as_deref()
-            .is_some_and(|p| p.trim().is_empty())
-        {
+        if cfg.ca_cert_pem.is_some() {
             return Err(
-                "settings.ca_cert_pem: blank: omit it, or give a PEM certificate".to_string(),
-            );
-        }
-        if cfg
-            .ca_cert_pem
-            .as_deref()
-            .is_some_and(|p| !p.contains("-----BEGIN CERTIFICATE-----"))
-        {
-            return Err(
-                "settings.ca_cert_pem: not a PEM certificate (no -----BEGIN CERTIFICATE----- line)"
+                "settings.ca_cert_pem: BUSBAR-3415: retired: list the GHES CA in busbar's trust \
+                 store (advanced.tls.destinations: [{match: <the GHES host>, trust_anchors: \
+                 [...]}]); busbar --migrate-config moves it"
                     .to_string(),
             );
         }

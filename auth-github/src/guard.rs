@@ -47,17 +47,6 @@ fn allows(allowed: &HashSet<String>, host: &str) -> bool {
     }
 }
 
-/// Whether the allowlist (lowercase hosts) names `host`, case-insensitively: a host with no ASCII
-/// capital is looked up as it is; one with a capital is compared against the (few) entries, so no
-/// lowercased copy is made either way.
-fn allows(allowed: &HashSet<String>, host: &str) -> bool {
-    if host.bytes().any(|b| b.is_ascii_uppercase()) {
-        allowed.iter().any(|h| h.eq_ignore_ascii_case(host))
-    } else {
-        allowed.contains(host)
-    }
-}
-
 /// Vet a hop URL: the host must be allow-listed; https for a public host (http only for a
 /// loopback/private one); never a cloud-metadata host.
 pub fn vet_hop_url(url: &str, allowed: &HashSet<String>) -> Result<(), Refused> {

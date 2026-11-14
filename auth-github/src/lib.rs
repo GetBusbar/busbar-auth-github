@@ -84,6 +84,7 @@ pub(crate) mod guard;
     )
 )]
 pub(crate) mod login;
+pub(crate) mod reply_probe;
 // Boot-time settings reading: cold, so it carries no request-path marker.
 pub(crate) mod settings;
 
