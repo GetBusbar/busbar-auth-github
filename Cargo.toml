@@ -157,3 +157,11 @@ rusqlite = { version = "0.42", features = ["bundled"] }
 sonic-number = "=0.1.3"
 ulid = "1"
 
+
+# busbar-contract's YAML options (null_scalars_as_text, lowercase_radix_prefixes_only,
+# bom_inside_document_as_content) exist only in core's serde-saphyr/granit-parser forks, and a
+# [patch] takes effect only at the consuming workspace root: these rows are core's
+# [patch.crates-io] rows at the pin in `.busbar-ref`.
+[patch.crates-io]
+serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "61b12ca45482dbecb3b8461ead62ae05d3777493" }
+granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "8c5ec50275a0056501615a039ca1a8e6be103da3" }
