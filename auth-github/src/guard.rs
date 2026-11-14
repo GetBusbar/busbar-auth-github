@@ -68,7 +68,12 @@ pub fn vet_hop_url(url: &str, allowed: &HashSet<String>) -> Result<(), Refused> 
         );
         return Err(Refused);
     };
-    if !allows(allowed, &host) {
+    let lower = if host.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(host.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(host.as_str())
+    };
+    if !allowed.contains(lower.as_ref()) {
         tracing::warn!(
             module = "github",
             host = ?host,

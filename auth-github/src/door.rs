@@ -446,7 +446,8 @@ fn drive_parked<'p, E: Exchange>(
 ) -> LoginStep {
     let login = parked.login.clone();
     let mut ex = make(need_of(&login), &mut parked.wire, &mut parked.base);
-    login.drive(&mut parked.flow, &mut ex)
+    // The door drops the flow once it is not pending: its answer is handed over, not kept.
+    login.drive_once(&mut parked.flow, &mut ex)
 }
 
 /// The hop exchange over the instance's connector: one framed `exchange()` per hop on the login's need (anchored or public, see `need_of`).
