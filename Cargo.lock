@@ -145,6 +145,7 @@ version = "1.6.0"
 dependencies = [
  "base64",
  "busbar-contract",
+ "foldhash",
  "jsonschema",
  "serde",
  "serde_json",
