@@ -21,8 +21,7 @@ fn ticket(n: u32) -> Ticket {
 
 #[test]
 fn a_full_answered_map_evicts_only_the_oldest() {
-    let t0 = Instant::now();
-    let at = |n: u32| t0 + std::time::Duration::from_millis(u64::from(n));
+    let at = |n: u32| u64::from(n) * 1_000_000;
     let mut map = Answered::new();
     for n in 1..=3 {
         keep(&mut map, 3, at(n), ticket(n), who(&format!("u{n}")));
@@ -37,7 +36,7 @@ fn a_full_answered_map_evicts_only_the_oldest() {
 
 #[test]
 fn a_ticket_kept_again_does_not_evict() {
-    let t0 = Instant::now();
+    let t0 = 0_u64;
     let mut map = Answered::new();
     keep(&mut map, 2, t0, ticket(1), who("a"));
     keep(&mut map, 2, t0, ticket(2), who("b"));
@@ -48,9 +47,9 @@ fn a_ticket_kept_again_does_not_evict() {
 
 #[test]
 fn red_l10_an_answered_entry_older_than_ten_minutes_is_dropped() {
-    let stale = Instant::now();
-    let fresh = stale + std::time::Duration::from_secs(61);
-    let now = stale + ANSWERED_TTL + std::time::Duration::from_secs(1);
+    let stale = 0_u64;
+    let fresh = 61 * 1_000_000_000;
+    let now = u64::try_from(ANSWERED_TTL.as_nanos()).unwrap_or(u64::MAX) + 1_000_000_000;
     let mut map = Answered::new();
     keep(&mut map, 1024, stale, ticket(1), who("stale"));
     keep(&mut map, 1024, fresh, ticket(2), who("fresh"));
@@ -62,7 +61,7 @@ fn red_l10_an_answered_entry_older_than_ten_minutes_is_dropped() {
 /// A short answer is served once to its retry, and not when it is stale.
 #[test]
 fn a_kept_answer_is_taken_once_and_never_stale() {
-    let now = Instant::now();
+    let now = 0_u64;
     let mut map = Answered::new();
     keep(&mut map, 8, now, ticket(1), who("a"));
     assert_eq!(
@@ -71,7 +70,7 @@ fn a_kept_answer_is_taken_once_and_never_stale() {
     );
     assert_eq!(take(&mut map, now, ticket(1)), None, "served once");
     keep(&mut map, 8, now, ticket(2), who("b"));
-    let later = now + ANSWERED_TTL + std::time::Duration::from_secs(1);
+    let later = now + u64::try_from(ANSWERED_TTL.as_nanos()).unwrap_or(u64::MAX) + 1_000_000_000;
     assert_eq!(take(&mut map, later, ticket(2)), None, "stale");
     assert!(map.is_empty());
 }

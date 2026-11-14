@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use busbar_contract::abi::auth::{
     AuthTail, BeginLoginIn, BeginLoginOut, CompleteLoginIn, IdentifyOut, IdentityBuf,
@@ -35,7 +35,7 @@ use busbar_contract::abi::mechanism::door::{Rewrite, Statement};
 use busbar_contract::abi::mechanism::ticket::Ticket;
 use busbar_contract::abi::sdk::auth_door::with_tail;
 use busbar_contract::abi::sdk::auth_kit::{login_identity, login_outage};
-use busbar_contract::abi::sdk::conn::Connector;
+use busbar_contract::abi::sdk::conn::{Connector, Host};
 use busbar_contract::abi::sdk::door::{abi_str, alias, statement, AbiIn, AbiOut};
 use busbar_contract::abi::sdk::exchange::{exchange, Exchange as Wire};
 use busbar_contract::abi::sdk::life::{Held, Life, Refreshed, Refusal};
@@ -132,8 +132,8 @@ const ANSWERED_TTL: Duration = Duration::from_secs(10 * 60);
 /// and the oldest one are always at the front: expiry and eviction pop from it, never sweep the map.
 #[derive(Default)]
 pub(crate) struct Answered {
-    by_ticket: foldhash::HashMap<Ticket, (Instant, u64)>,
-    by_age: BTreeMap<(Instant, u64), (Ticket, Principal)>,
+    by_ticket: foldhash::HashMap<Ticket, (u64, u64)>,
+    by_age: BTreeMap<(u64, u64), (Ticket, Principal)>,
     arrivals: u64,
 }
 
@@ -176,10 +176,10 @@ impl Answered {
 }
 
 /// Drop every entry older than [`ANSWERED_TTL`] at `now`.
-fn sweep(map: &mut Answered, now: Instant) -> usize {
+fn sweep(map: &mut Answered, now: u64) -> usize {
     let mut dropped = 0;
     while let Some(entry) = map.by_age.first_entry() {
-        if now.saturating_duration_since(entry.key().0) <= ANSWERED_TTL {
+        if Duration::from_nanos(now.saturating_sub(entry.key().0)) <= ANSWERED_TTL {
             break;
         }
         let (ticket, _) = entry.remove();
@@ -190,7 +190,7 @@ fn sweep(map: &mut Answered, now: Instant) -> usize {
 }
 
 /// The identity a short answer reached for `ticket`, taken for its retry, if it is not stale.
-fn take(map: &mut Answered, now: Instant, ticket: Ticket) -> Option<Principal> {
+fn take(map: &mut Answered, now: u64, ticket: Ticket) -> Option<Principal> {
     if !map.is_empty() {
         sweep(map, now);
     }
@@ -200,7 +200,7 @@ fn take(map: &mut Answered, now: Instant, ticket: Ticket) -> Option<Principal> {
 /// Keep `p` for `ticket`'s retry, at most `max` at once: entries past [`ANSWERED_TTL`] go first;
 /// at the cap the OLDEST entry goes, never the rest (an in-flight short answer awaiting its retry
 /// must survive).
-fn keep(map: &mut Answered, max: usize, at: Instant, ticket: Ticket, p: Principal) -> usize {
+fn keep(map: &mut Answered, max: usize, at: u64, ticket: Ticket, p: Principal) -> usize {
     let mut evicted = if map.is_empty() { 0 } else { sweep(map, at) };
     if map.len() >= max && !map.contains_key(&ticket) && map.evict_oldest() {
         evicted += 1;
@@ -211,6 +211,18 @@ fn keep(map: &mut Answered, max: usize, at: Instant, ticket: Ticket, p: Principa
     map.by_ticket.insert(ticket, age);
     map.by_age.insert(age, (ticket, p));
     evicted
+}
+
+/// The host's monotonic nanoseconds for `ticket`'s op, or `None` when no host is armed or its clock
+/// cannot be read: a short answer is then neither kept nor served from the store.
+fn mono_now(
+    host: Option<&Host<busbar_contract::plugin::markers::AuthKind>>,
+    ticket: Ticket,
+) -> Option<u64> {
+    match host?.connector(ticket).clock_now() {
+        Poll::Ready(Ok(reading)) => Some(reading.mono_ns),
+        _ => None,
+    }
 }
 
 /// One bounded record per cache access, after its mutex is released; no identity or ticket data.
@@ -405,6 +417,15 @@ struct Over<'c, 'h> {
 }
 
 impl Exchange for Over<'_, '_> {
+    fn wall_now(&mut self) -> Option<std::time::SystemTime> {
+        match self.c.clock_now() {
+            Poll::Ready(Ok(r)) => {
+                std::time::UNIX_EPOCH.checked_add(Duration::from_nanos(r.wall_ns))
+            }
+            _ => None,
+        }
+    }
+
     fn exchange(&mut self, request: &mut HopRequest) -> Fetched {
         if split(&request.target).is_none() {
             tracing::warn!(
@@ -468,19 +489,14 @@ fn identify(
     p: Principal,
     buf: Lent<'_, IdentityBuf>,
     out: &mut Out<'_, IdentifyOut>,
+    now: Option<u64>,
 ) -> Outcome {
     let outcome = login_identity(&p, buf, out);
     if outcome == Outcome::Failed {
-        let evicted = {
-            let mut answered = g.answered();
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "error: the clock is read only when the host's buffer was too short and the identity is kept for its retry"
-            )]
-            let at = Instant::now();
-            keep(&mut answered, ANSWERED_MAX, at, ticket, p)
-        };
-        warn_evicted(evicted);
+        if let Some(at) = now {
+            let evicted = keep(&mut g.answered(), ANSWERED_MAX, at, ticket, p);
+            warn_evicted(evicted);
+        }
     }
     outcome
 }
@@ -510,6 +526,7 @@ impl SafeSlot for Complete {
             );
         }
         let g = h.life();
+        let now = mono_now(h.host(), ticket);
         let buf = input.out_buf();
         let (reached, expired) = {
             let mut answered = g.answered();
@@ -517,19 +534,14 @@ impl SafeSlot for Complete {
                 (None, 0)
             } else {
                 let before = answered.len();
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "error: the clock is read only while a short answer waits for its retry, to expire the stale ones"
-                )]
-                let now = Instant::now();
-                let reached = take(&mut answered, now, ticket);
+                let reached = now.and_then(|now| take(&mut answered, now, ticket));
                 let expired = before - answered.len() - usize::from(reached.is_some());
                 (reached, expired)
             }
         };
         warn_evicted(expired);
         if let Some(p) = reached {
-            return identify(g, ticket, p, buf, &mut out);
+            return identify(g, ticket, p, buf, &mut out, now);
         }
         let mut parked = match instance.resume::<Parked>() {
             Some(p) => *p,
@@ -565,7 +577,7 @@ impl SafeSlot for Complete {
                 instance.park(parked);
                 Outcome::Pending
             }
-            LoginStep::Identity(p) => identify(g, ticket, p, buf, &mut out),
+            LoginStep::Identity(p) => identify(g, ticket, p, buf, &mut out, now),
             LoginStep::Outage { retry_after } => login_outage(retry_after, buf, &mut out),
             LoginStep::BadCredential => {
                 out.set(|o| &o.verdict, LOGIN_BAD_CREDENTIAL);
