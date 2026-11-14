@@ -21,7 +21,9 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::task::Poll;
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Instant;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use busbar_contract::abi::auth::{
     AuthTail, BeginLoginIn, BeginLoginOut, CompleteLoginIn, IdentifyOut, IdentityBuf,
@@ -35,7 +37,7 @@ use busbar_contract::abi::mechanism::door::{Rewrite, Statement};
 use busbar_contract::abi::mechanism::ticket::Ticket;
 use busbar_contract::abi::sdk::auth_door::with_tail;
 use busbar_contract::abi::sdk::auth_kit::{login_identity, login_outage};
-use busbar_contract::abi::sdk::conn::Connector;
+use busbar_contract::abi::sdk::conn::{Connector, Host};
 use busbar_contract::abi::sdk::door::{abi_str, alias, statement, AbiIn, AbiOut};
 use busbar_contract::abi::sdk::exchange::{exchange, Exchange as Wire};
 use busbar_contract::abi::sdk::life::{Held, Life, Refreshed, Refusal};
@@ -127,20 +129,65 @@ const ANSWERED_MAX: usize = 1024;
 /// How long a short answer waits for its retry: an entry older is dropped on the next access.
 const ANSWERED_TTL: Duration = Duration::from_secs(10 * 60);
 
+/// A point on a monotonic clock, as the answered store stamps its entries.
+pub(crate) trait Stamp: Copy + Ord {
+    /// Whether an entry stamped `kept` is older than [`ANSWERED_TTL`] at `self`.
+    fn outlives(self, kept: Self) -> bool;
+}
+
+#[cfg(test)]
+impl Stamp for Instant {
+    fn outlives(self, kept: Self) -> bool {
+        self.saturating_duration_since(kept) > ANSWERED_TTL
+    }
+}
+
+/// A reading of the host's monotonic clock (`clock.now`'s `mono_ns`): the kernel's one clock, so
+/// the plugin reads no clock of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct HostMono(u64);
+
+impl Stamp for HostMono {
+    fn outlives(self, kept: Self) -> bool {
+        Duration::from_nanos(self.0.saturating_sub(kept.0)) > ANSWERED_TTL
+    }
+}
+
+/// The host's monotonic clock now, through the op's connector; `None` when no host is lent or its
+/// clock does not answer (the store then reads its newest stamp as now: see [`Answered::newest`]).
+fn host_mono(
+    host: Option<&Host<busbar_contract::plugin::markers::AuthKind>>,
+    ticket: Ticket,
+) -> Option<HostMono> {
+    match host?.connector(ticket).clock_now() {
+        Poll::Ready(Ok(reading)) => Some(HostMono(reading.mono_ns)),
+        _ => {
+            tracing::warn!(
+                module = "github",
+                "github login: no host clock reading; the short-answer store reads its newest stamp as now"
+            );
+            None
+        }
+    }
+}
+
 /// The identities short answers reached, by the ticket whose retry they wait for, each stamped with
 /// when it was kept. The entries are also ordered by that stamp (then by arrival), so the stale ones
 /// and the oldest one are always at the front: expiry and eviction pop from it, never sweep the map.
-#[derive(Default)]
-pub(crate) struct Answered {
-    by_ticket: foldhash::HashMap<Ticket, (Instant, u64)>,
-    by_age: BTreeMap<(Instant, u64), (Ticket, Principal)>,
+pub(crate) struct Answered<T = HostMono> {
+    by_ticket: foldhash::HashMap<Ticket, (T, u64)>,
+    by_age: BTreeMap<(T, u64), (Ticket, Principal)>,
     arrivals: u64,
 }
 
-impl Answered {
+impl<T: Stamp> Answered<T> {
     /// An empty store.
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self {
+            by_ticket: foldhash::HashMap::default(),
+            by_age: BTreeMap::new(),
+            arrivals: 0,
+        }
     }
 
     /// How many identities are kept.
@@ -151,6 +198,13 @@ impl Answered {
     /// Whether none is kept.
     pub(crate) fn is_empty(&self) -> bool {
         self.by_ticket.is_empty()
+    }
+
+    /// The newest stamp kept, if any: what the store reads as now when the host's clock does not
+    /// answer, so an unreadable clock neither drops a short answer nor expires the rest (the cap
+    /// still bounds the store).
+    pub(crate) fn newest(&self) -> Option<T> {
+        self.by_age.last_key_value().map(|(&(stamp, _), _)| stamp)
     }
 
     /// Whether an identity is kept for `ticket`.
@@ -176,10 +230,10 @@ impl Answered {
 }
 
 /// Drop every entry older than [`ANSWERED_TTL`] at `now`.
-fn sweep(map: &mut Answered, now: Instant) -> usize {
+fn sweep<T: Stamp>(map: &mut Answered<T>, now: T) -> usize {
     let mut dropped = 0;
     while let Some(entry) = map.by_age.first_entry() {
-        if now.saturating_duration_since(entry.key().0) <= ANSWERED_TTL {
+        if !now.outlives(entry.key().0) {
             break;
         }
         let (ticket, _) = entry.remove();
@@ -190,7 +244,7 @@ fn sweep(map: &mut Answered, now: Instant) -> usize {
 }
 
 /// The identity a short answer reached for `ticket`, taken for its retry, if it is not stale.
-fn take(map: &mut Answered, now: Instant, ticket: Ticket) -> Option<Principal> {
+fn take<T: Stamp>(map: &mut Answered<T>, now: T, ticket: Ticket) -> Option<Principal> {
     if !map.is_empty() {
         sweep(map, now);
     }
@@ -200,7 +254,7 @@ fn take(map: &mut Answered, now: Instant, ticket: Ticket) -> Option<Principal> {
 /// Keep `p` for `ticket`'s retry, at most `max` at once: entries past [`ANSWERED_TTL`] go first;
 /// at the cap the OLDEST entry goes, never the rest (an in-flight short answer awaiting its retry
 /// must survive).
-fn keep(map: &mut Answered, max: usize, at: Instant, ticket: Ticket, p: Principal) -> usize {
+fn keep<T: Stamp>(map: &mut Answered<T>, max: usize, at: T, ticket: Ticket, p: Principal) -> usize {
     let mut evicted = if map.is_empty() { 0 } else { sweep(map, at) };
     if map.len() >= max && !map.contains_key(&ticket) && map.evict_oldest() {
         evicted += 1;
@@ -404,6 +458,15 @@ struct Over<'c, 'h> {
 }
 
 impl Exchange for Over<'_, '_> {
+    fn wall_now(&mut self) -> Option<SystemTime> {
+        match self.c.clock_now() {
+            Poll::Ready(Ok(reading)) => {
+                UNIX_EPOCH.checked_add(Duration::from_nanos(reading.wall_ns))
+            }
+            _ => None,
+        }
+    }
+
     fn exchange(&mut self, request: &mut HopRequest) -> Fetched {
         if split(&request.target).is_none() {
             tracing::warn!(
@@ -457,12 +520,17 @@ impl Exchange for Unarmed {
         );
         Fetched::Unreachable
     }
+
+    fn wall_now(&mut self) -> Option<SystemTime> {
+        None
+    }
 }
 
 /// Write `p` into the host's identity buffer and answer READY, or answer the short FAILED (every
 /// `needed_*` at its full size), keeping `p` for the retry on `ticket`.
 fn identify(
     g: &Github,
+    host: Option<&Host<busbar_contract::plugin::markers::AuthKind>>,
     ticket: Ticket,
     p: Principal,
     buf: Lent<'_, IdentityBuf>,
@@ -470,13 +538,10 @@ fn identify(
 ) -> Outcome {
     let outcome = login_identity(&p, buf, out);
     if outcome == Outcome::Failed {
+        let read = host_mono(host, ticket);
         let evicted = {
             let mut answered = g.answered();
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "error: the clock is read only when the host's buffer was too short and the identity is kept for its retry"
-            )]
-            let at = Instant::now();
+            let at = read.or_else(|| answered.newest()).unwrap_or(HostMono(0));
             keep(&mut answered, ANSWERED_MAX, at, ticket, p)
         };
         warn_evicted(evicted);
@@ -512,23 +577,23 @@ impl SafeSlot for Complete {
         let buf = input.out_buf();
         let (reached, expired) = {
             let mut answered = g.answered();
-            if answered.is_empty() {
-                (None, 0)
+            let now = if answered.is_empty() {
+                None
             } else {
+                host_mono(h.host(), ticket).or_else(|| answered.newest())
+            };
+            if let Some(now) = now {
                 let before = answered.len();
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "error: the clock is read only while a short answer waits for its retry, to expire the stale ones"
-                )]
-                let now = Instant::now();
                 let reached = take(&mut answered, now, ticket);
                 let expired = before - answered.len() - usize::from(reached.is_some());
                 (reached, expired)
+            } else {
+                (None, 0)
             }
         };
         warn_evicted(expired);
         if let Some(p) = reached {
-            return identify(g, ticket, p, buf, &mut out);
+            return identify(g, h.host(), ticket, p, buf, &mut out);
         }
         let mut parked = match instance.resume::<Parked>() {
             Some(p) => *p,
@@ -564,7 +629,7 @@ impl SafeSlot for Complete {
                 instance.park(parked);
                 Outcome::Pending
             }
-            LoginStep::Identity(p) => identify(g, ticket, p, buf, &mut out),
+            LoginStep::Identity(p) => identify(g, h.host(), ticket, p, buf, &mut out),
             LoginStep::Outage { retry_after } => login_outage(retry_after, buf, &mut out),
             LoginStep::BadCredential => {
                 out.set(|o| &o.verdict, LOGIN_BAD_CREDENTIAL);
