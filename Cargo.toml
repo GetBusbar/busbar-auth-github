@@ -53,9 +53,9 @@ large_futures = "deny"
 
 [workspace.dependencies]
 foldhash = "0.2"
-busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "de53a7b85b706ff189c5ced07ee224d7924d12fa" }
-busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "de53a7b85b706ff189c5ced07ee224d7924d12fa" }
-"busbar-core-connector" = { "features" = ["test-support"], "git" = "https://github.com/GetBusbar/busbar", "rev" = "de53a7b85b706ff189c5ced07ee224d7924d12fa" }
+busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "a425d51fae7c535f6558ddb072a6c8ac1a38e5e2" }
+busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "a425d51fae7c535f6558ddb072a6c8ac1a38e5e2" }
+"busbar-core-connector" = { "features" = ["test-support"], "git" = "https://github.com/GetBusbar/busbar", "rev" = "a425d51fae7c535f6558ddb072a6c8ac1a38e5e2" }
 "busbar-transport-http" = { "git" = "https://github.com/GetBusbar/busbar-transport-http", "rev" = "16fc86ef3759b840b81ebb3723d7f97745c8049c" }
 "busbar-transport-tcp" = { "git" = "https://github.com/GetBusbar/busbar-transport-tcp", "rev" = "1428b87918713a91ff5af6c04d53db462158d5b7" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
