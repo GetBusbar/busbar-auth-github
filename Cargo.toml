@@ -36,15 +36,29 @@ repository = "https://github.com/GetBusbar/busbar-auth-github"
 # today trips as needless_update. Members take it with `[lints] workspace = true`.
 [workspace.lints.clippy]
 needless_update = "allow"
+# Fleet bad-pattern rules (clippy.toml block). The list is raised to deny only inside module trees that
+# carry the request-path marker; everywhere else these three stay off.
+disallowed_macros = "allow"
+disallowed_methods = "allow"
+disallowed_types = "allow"
+# Always on, every crate and target: each one's suggested fix is itself allowed.
+assigning_clones = "deny"
+cloned_instead_of_copied = "deny"
+stable_sort_primitive = "deny"
+unnecessary_to_owned = "deny"
+mutex_atomic = "deny"
+rc_buffer = "deny"
+large_stack_arrays = "deny"
+large_futures = "deny"
 
 [workspace.dependencies]
 foldhash = "0.2"
-busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "92601152796081efe686ee2b211d3eed20eff7a1" }
-busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "92601152796081efe686ee2b211d3eed20eff7a1" }
-"busbar-core-connector" = { "features" = ["test-support"], "git" = "https://github.com/GetBusbar/busbar", "rev" = "767e236d8b98e04805366b11dac31446d7723dba" }
-"busbar-transport-http" = { "git" = "https://github.com/GetBusbar/busbar-transport-http", "rev" = "2880ff0c35083d7226df7ddc1493f717c0bb16c0" }
-"busbar-transport-tcp" = { "git" = "https://github.com/GetBusbar/busbar-transport-tcp", "rev" = "1428b87918713a91ff5af6c04d53db462158d5b7" }
-# busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
+busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "87b5d5fa1042d26aa1fcfece65f036fe8ee254ec" }
+busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "87b5d5fa1042d26aa1fcfece65f036fe8ee254ec" }
+"busbar-core-connector" = { "features" = ["test-support"], git = "https://github.com/GetBusbar/busbar", rev = "87b5d5fa1042d26aa1fcfece65f036fe8ee254ec" }
+"busbar-transport-http" = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "34e33d66c201e0321ecaaa536e991ef6b41a1f5c" }
+"busbar-transport-tcp" = { git = "https://github.com/GetBusbar/busbar-transport-tcp", rev = "36aad0d6b0c0a01df02724aefd3d1a8091d980eb" }
+# busbar's root [workspace.dependencies], third-party rows, at 1a8a677b84a1667fbb6d7603b3586ad6ffe4f23e
 arc-swap = "1"
 async-trait = "0.1"
 aws-lc-sys = { version = "=0.47.0", default-features = false }

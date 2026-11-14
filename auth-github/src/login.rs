@@ -33,34 +33,20 @@
 //! [`GithubLogin::begin_login`], [`GithubLogin::start`] and [`GithubLogin::drive`], keeping one
 //! [`LoginFlow`] per ticket and each [`Exchange`] one framed `exchange()` over the plugin's need.
 
-use crate::guard::{
-    collect_allowed_hosts, sanitize_hop_header, secure_or_private, vet_hop_url, Refused,
-};
+use crate::guard::{sanitize_hop_header, vet_hop_url, Refused};
 use crate::{
     build_github_authorize_url, build_orgs_get, build_orgs_page_get, build_principal,
     build_token_exchange, build_userinfo_get, parse_access_token, parse_org_groups, parse_user,
     read_link, GhUser, GitHubConfig, IdentityDomain,
 };
-use busbar_contract::abi::sdk::cred::{self, Cred, FormBody, SettingsError};
+use busbar_contract::abi::sdk::cred::{Cred, FormBody};
 use busbar_contract::abi::sdk::exchange::{Exchange as Wire, Request};
 use busbar_contract::auth::{LoginHop, Principal};
 use busbar_contract::net::scheme_is;
-use serde_json::Value;
-use std::collections::HashSet;
+use foldhash::HashSet;
+use std::borrow::Cow;
 use std::fmt;
 use zeroize::{Zeroize, Zeroizing};
-
-/// A settings decoder error as the contract's instance-relative line: `settings.<path>: <reason>`
-/// (`settings: <reason>` for the document), every value in it written `***`.
-fn settings_line(e: &SettingsError) -> String {
-    let text = e.to_string();
-    let reason = text.strip_prefix("settings: ").unwrap_or(&text);
-    if e.path().is_empty() {
-        format!("settings: {reason}")
-    } else {
-        format!("settings.{}: {reason}", e.path())
-    }
-}
 
 /// The per-hop request timeout.
 pub const HOP_TIMEOUT_MS: u64 = 10_000;
@@ -77,14 +63,17 @@ pub const MAX_HOP_REPLY_BYTES: usize = 256 * 1024;
 
 /// One hop, rendered as it goes on the wire: method, target, the public header fields in order
 /// (lowercase names), the bearer (the chip's), the form body (its secret the chip's), the timeout.
+///
+/// The method and the header fields are held as the bytes the SDK request owns, so [`Self::wire`]
+/// moves them into it rather than copying.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HopRequest {
-    /// `GET` or `POST`.
+    /// `GET` or `POST`. Moved into the SDK request by [`Self::wire`].
     pub method: String,
     /// The absolute URL.
     pub target: String,
-    /// The public header fields, in order.
-    pub fields: Vec<(String, String)>,
+    /// The public header fields, in order, as bytes. Moved into the SDK request by [`Self::wire`].
+    pub fields: Vec<(Vec<u8>, Vec<u8>)>,
     /// The access token an authenticated hop presents: sealed in as `authorization: Bearer` first
     /// (right after `content-type` on a hop that has one, where 1.5.5's http stack wrote it).
     pub bearer: Option<Cred>,
@@ -96,34 +85,76 @@ pub struct HopRequest {
     pub timeout_ms: u64,
 }
 
+/// The header names of a request's fields, for `Debug` (a value may be a credential).
+struct FieldNames<'a>(&'a [(Vec<u8>, Vec<u8>)]);
+
+impl fmt::Debug for FieldNames<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(n, _)| String::from_utf8_lossy(n)))
+            .finish()
+    }
+}
+
 impl fmt::Debug for HopRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HopRequest")
             .field("method", &self.method)
             .field("target", &self.target)
-            .field(
-                "fields",
-                &self.fields.iter().map(|(n, _)| n).collect::<Vec<_>>(),
-            )
+            .field("fields", &FieldNames(&self.fields))
             .field("bearer", &self.bearer.is_some())
             .field("body", &self.body)
             .finish()
     }
 }
 
+/// A request target: the path and query of a URL, as the request line writes it. A URL with no path
+/// is `/`, and one whose query follows the authority directly is `/` then the query; the leading
+/// `/` is a static string, so the target is the URL's own text, never rebuilt.
+#[derive(Clone, Copy)]
+pub(crate) struct Target<'a> {
+    lead: &'static str,
+    rest: &'a str,
+}
+
+impl Target<'_> {
+    /// The target's length in bytes.
+    pub(crate) fn len(&self) -> usize {
+        self.lead.len() + self.rest.len()
+    }
+
+    /// The target as the bytes the SDK request owns: one allocation of the exact size, written once.
+    fn bytes(&self) -> Vec<u8> {
+        let mut out = vec![0u8; self.len()];
+        let (lead, rest) = out.split_at_mut(self.lead.len());
+        lead.copy_from_slice(self.lead.as_bytes());
+        rest.copy_from_slice(self.rest.as_bytes());
+        out
+    }
+}
+
 /// `url` as the need's target (scheme and authority) and the request target (path and query).
-pub(crate) fn split(url: &str) -> Option<(&str, String)> {
+pub(crate) fn split(url: &str) -> Option<(&str, Target<'_>)> {
     let host_at = url.find("://")? + 3;
     let path_at = url[host_at..]
         .find(['/', '?'])
         .map_or(url.len(), |i| host_at + i);
     let (origin, path) = url.split_at(path_at);
-    let path = match path.as_bytes().first() {
-        None => "/".to_string(),
-        Some(b'?') => format!("/{path}"),
-        Some(_) => path.to_string(),
+    let target = match path.as_bytes().first() {
+        None => Target {
+            lead: "/",
+            rest: "",
+        },
+        Some(b'?') => Target {
+            lead: "/",
+            rest: path,
+        },
+        Some(_) => Target {
+            lead: "",
+            rest: path,
+        },
     };
-    Some((origin, path))
+    Some((origin, target))
 }
 
 impl HopRequest {
@@ -131,8 +162,11 @@ impl HopRequest {
     /// sealed in as `authorization` first (after a `content-type`), the form encoded by the SDK
     /// into the body it sends, the reply bounded by `reply_limit`. `None`: the URL has no scheme
     /// and authority, the form could not be encoded, or the exchange refused the request.
+    ///
+    /// The method and the fields MOVE into the exchange (this request keeps its target, bearer and
+    /// body): a hop is framed once, and the framed exchange is what a re-issue answers from.
     #[must_use]
-    pub fn wire(&self, reply_limit: usize) -> Option<Wire> {
+    pub fn wire(&mut self, reply_limit: usize) -> Option<Wire> {
         let Some((_, target)) = split(&self.target) else {
             tracing::warn!(
                 module = "github",
@@ -150,24 +184,19 @@ impl HopRequest {
                 return None;
             }
         };
-        let at = self
-            .fields
+        let fields = std::mem::take(&mut self.fields);
+        let at = fields
             .iter()
-            .position(|(n, _)| n == "content-type")
+            .position(|(n, _)| n.as_slice() == b"content-type")
             .map_or(0, |i| i + 1);
-        let sealed = self
-            .bearer
-            .iter()
-            .map(|b| (at, b"authorization".to_vec(), b.bearer()))
-            .collect();
+        let sealed = match &self.bearer {
+            Some(b) => vec![(at, Vec::from(*b"authorization"), b.bearer())],
+            None => Vec::new(),
+        };
         let request = Request {
-            method: self.method.clone().into_bytes(),
-            target: target.into_bytes(),
-            fields: self
-                .fields
-                .iter()
-                .map(|(n, v)| (n.clone().into_bytes(), v.clone().into_bytes()))
-                .collect(),
+            method: std::mem::take(&mut self.method).into_bytes(),
+            target: target.bytes(),
+            fields,
             body: Vec::new(),
             timeout_ms: self.timeout_ms,
         };
@@ -210,34 +239,68 @@ impl ReplyFields {
     /// The kept fields of a reply's field block, names matched case-insensitively. Repeated Link
     /// lines are one comma-separated list, a line that is not UTF-8 kept in it as one U+FFFD (so
     /// the list reads as unreadable, never as absent); other fields keep the first UTF-8 value.
-    pub fn kept<'a>(fields: impl IntoIterator<Item = (&'a [u8], &'a [u8])>) -> Self {
+    ///
+    /// A value passed owned is moved into the kept field (trimmed in place), never copied; every
+    /// value that is not kept is wiped as it is dropped, as the reply it came from would be.
+    pub fn kept<N, V>(fields: impl IntoIterator<Item = (N, V)>) -> Self
+    where
+        N: AsRef<[u8]>,
+        V: Into<Vec<u8>>,
+    {
         let mut kept = Self::default();
         for (name, value) in fields {
+            let name: &[u8] = name.as_ref();
+            let mut value: Zeroizing<Vec<u8>> = Zeroizing::new(value.into());
             if name.eq_ignore_ascii_case(b"link") {
-                let value = std::str::from_utf8(value).map_or("\u{fffd}", str::trim);
-                match &mut kept.link {
-                    Some(link) => {
-                        link.push_str(", ");
-                        link.push_str(value);
-                    }
-                    None => kept.link = Some(value.to_string()),
+                match std::str::from_utf8(&value) {
+                    Ok(text) => match &mut kept.link {
+                        Some(link) => {
+                            link.push_str(", ");
+                            link.push_str(text.trim());
+                        }
+                        None => kept.link = Some(trimmed(take_text(&mut value))),
+                    },
+                    Err(_) => match &mut kept.link {
+                        Some(link) => {
+                            link.push_str(", ");
+                            link.push('\u{fffd}');
+                        }
+                        None => kept.link = Some(String::from('\u{fffd}')),
+                    },
                 }
                 continue;
             }
-            let slot = match name.to_ascii_lowercase().as_slice() {
-                b"retry-after" => &mut kept.retry_after,
-                b"x-ratelimit-remaining" => &mut kept.ratelimit_remaining,
-                b"x-ratelimit-reset" => &mut kept.ratelimit_reset,
-                _ => continue,
+            let slot = if name.eq_ignore_ascii_case(b"retry-after") {
+                &mut kept.retry_after
+            } else if name.eq_ignore_ascii_case(b"x-ratelimit-remaining") {
+                &mut kept.ratelimit_remaining
+            } else if name.eq_ignore_ascii_case(b"x-ratelimit-reset") {
+                &mut kept.ratelimit_reset
+            } else {
+                continue;
             };
-            if slot.is_none() {
-                *slot = std::str::from_utf8(value)
-                    .ok()
-                    .map(|v| v.trim().to_string());
+            if slot.is_none() && std::str::from_utf8(&value).is_ok() {
+                *slot = Some(trimmed(take_text(&mut value)));
             }
         }
         kept
     }
+}
+
+/// `bytes` known to be UTF-8, moved out of its wiping owner as the text it is.
+fn take_text(bytes: &mut Zeroizing<Vec<u8>>) -> String {
+    String::from_utf8(std::mem::take(&mut **bytes)).unwrap_or_default()
+}
+
+/// `text` without its leading and trailing whitespace, trimmed in place.
+fn trimmed(mut text: String) -> String {
+    let end = text.trim_end().len();
+    text.truncate(end);
+    let lead = text.len() - text.trim_start().len();
+    if lead != 0 {
+        text.drain(..lead);
+    }
+    text
 }
 
 /// What the far end answered.
@@ -273,8 +336,9 @@ pub enum Fetched {
 
 /// The one-shot exchange over the plugin's own need (the SDK's `exchange()` in the door).
 pub trait Exchange {
-    /// Send `request` (or, re-issued, answer its stored result).
-    fn exchange(&mut self, request: &HopRequest) -> Fetched;
+    /// Send `request` (or, re-issued, answer its stored result). The first send frames the hop
+    /// ([`HopRequest::wire`]), which moves the request's method and fields into the exchange.
+    fn exchange(&mut self, request: &mut HopRequest) -> Fetched;
 }
 
 /// Where one `drive` left the login.
@@ -307,16 +371,26 @@ struct FlowState {
     hop: Hop,
 }
 
-/// The callback's inputs and the last hop answer the step machine reads, every credential among
+/// The callback's first hop and the last hop answer the step machine reads, every credential among
 /// them wiped on drop.
 #[derive(Default)]
 struct Callback {
-    code: Option<Zeroizing<String>>,
-    redirect_uri: Option<String>,
-    code_verifier: Option<Zeroizing<String>>,
+    /// The token exchange the callback's code, redirect URI and verifier make, until the first step
+    /// takes it (`None` when one of them was absent or empty). Its public values are wiped once it
+    /// is rendered, so the callback's inputs are copied once, into the hop that carries them.
+    first: Option<LoginHop>,
     /// The unconsumed answer: status, kept fields, body and request URL (the base for relative
     /// pagination). The body is wiped when consumed, before issuing or parking the next hop.
     answer: Option<(u16, ReplyFields, Zeroizing<String>, String)>,
+}
+
+impl Drop for Callback {
+    /// A first hop never taken (the flow dropped before its first step) still wipes its code and verifier.
+    fn drop(&mut self) {
+        if let Some(hop) = &mut self.first {
+            wipe_hop(hop);
+        }
+    }
 }
 
 /// One login in flight: the callback's inputs, the step machine's state, the hop parked on a
@@ -343,9 +417,9 @@ impl fmt::Debug for LoginFlow {
 /// The GitHub login, holding its own client secret.
 pub struct GithubLogin {
     pub(crate) cfg: GitHubConfig,
-    domain: IdentityDomain,
-    client_secret: Option<Cred>,
-    allowed_hosts: HashSet<String>,
+    pub(crate) domain: IdentityDomain,
+    pub(crate) client_secret: Option<Cred>,
+    pub(crate) allowed_hosts: HashSet<String>,
 }
 
 impl fmt::Debug for GithubLogin {
@@ -357,108 +431,24 @@ impl fmt::Debug for GithubLogin {
 }
 
 impl GithubLogin {
-    /// Build the login from its settings and the client secret the kernel resolved from
-    /// `browser_login.client_secret`, which arrives in `OpenIn.secrets`, never in `settings`: a
-    /// `client_secret` key in the settings is refused (`deny_unknown_fields`).
-    ///
-    /// No secret (`None` or empty) is NOT a refusal: a headless-only provider has no `browser_login`
-    /// block, and a hop's `client_secret` field is then dropped. A redirect method missing its secret
-    /// is refused by the kernel.
-    ///
-    /// # Errors
-    /// Empty or invalid settings (a decoder error keeps serde's text only when it names a key, never
-    /// a value); an empty `client_id`; `fetch_orgs` with no scope that reads orgs; a base that is not
-    /// an http(s) URL with a host; a `token_base` or `api_base` on plain `http` to a host that is not
-    /// loopback or private (the hop guard would refuse every hop to it); a `ca_cert_pem` that is
-    /// blank or no PEM certificate; a `token_base` or `api_base` not written out (the hop allowlist is
-    /// built only from the URLs written in the settings, so every hop to a defaulted base would be
-    /// refused).
-    pub fn open(settings: &str, client_secret: Option<&str>) -> Result<Self, String> {
-        if settings.trim().is_empty() {
-            return Err("settings: empty: the github plugin requires client_id".to_string());
-        }
-        let cfg: GitHubConfig =
-            cred::settings(settings.as_bytes()).map_err(|e| settings_line(&e))?;
-        let raw: Value = serde_json::from_str(settings)
-            .map_err(|_| "settings: not a JSON document".to_string())?;
-        if cfg.client_id.is_empty() {
-            return Err("settings.client_id: empty".to_string());
-        }
-
-        // RFC 6749 §3.3: scope-token = 1*( %x21 / %x23-5B / %x5D-7E ).
-        for scope in &cfg.scopes {
-            if !crate::is_scope_token(scope) {
-                return Err(format!(
-                    "settings.scopes: {:?} is not a valid OAuth scope token (no spaces, quotes, backslashes or control characters)",
-                    scope
-                ));
-            }
-        }
-        if cfg.fetch_orgs
-            && !cfg
-                .scopes
-                .iter()
-                .any(|s| matches!(s.as_str(), "read:org" | "write:org" | "admin:org" | "user"))
-        {
-            return Err("settings.scopes: fetch_orgs reads /user/orgs, which needs the read:org scope (or write:org, admin:org, user): add it, or set fetch_orgs: false".to_string());
-        }
-        for (key, url) in [
-            ("api_base", &cfg.api_base),
-            ("authorize_base", &cfg.authorize_base),
-            ("token_base", &cfg.token_base),
-        ] {
-            let http = url.starts_with("https://") || url.starts_with("http://");
-            let Some(host) = busbar_contract::net::extract_normalized_host(url).filter(|_| http)
-            else {
-                return Err(format!("settings.{key}: not an http(s) URL with a host"));
-            };
-            if key != "authorize_base" && !secure_or_private(url, &host) {
-                return Err(format!(
-                    "settings.{key}: BUSBAR-3146: plain http to a host that is not loopback would \
-                     send credentials in clear, which busbar never does: use https"
-                ));
-            }
-        }
-        if cfg.ca_cert_pem.is_some() {
-            return Err(
-                "settings.ca_cert_pem: BUSBAR-3415: retired: list the GHES CA in busbar's trust \
-                 store (advanced.tls.destinations: [{match: <the GHES host>, trust_anchors: \
-                 [...]}]); busbar --migrate-config moves it"
-                    .to_string(),
-            );
-        }
-
-        for key in ["token_base", "api_base"] {
-            if raw.get(key).is_none() {
-                return Err(format!(
-                    "settings.{key}: must be written out: the hop allowlist is built only from URLs in the settings"
-                ));
-            }
-        }
-
-        let domain = IdentityDomain::from_api_base(&cfg.api_base).ok_or_else(||
-            "settings.api_base: invalid identity domain (no credentials, query, fragment or whitespace)".to_string()
-        )?;
-        let client_secret = client_secret.filter(|s| !s.is_empty()).map(|s| {
-            Cred::captured(Zeroizing::new(s.as_bytes().to_vec()))
-                .require_secure_if(scheme_is(&cfg.token_base, "https"))
-        });
-        Ok(Self {
-            cfg,
-            domain,
-            client_secret,
-            allowed_hosts: collect_allowed_hosts(&raw),
-        })
+    /// Whether the settings name an operator CA (`ca_cert_pem`; `open` refuses a blank one): the
+    /// hops then go out on the need that trusts it beside the public roots.
+    #[must_use]
+    pub fn anchored(&self) -> bool {
+        self.cfg
+            .ca_cert_pem
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty())
     }
 
     /// Start a login: the GitHub authorize URL.
     #[must_use]
-    pub fn begin_login(
+    pub fn begin_login<S: AsRef<str>>(
         &self,
         redirect_uri: &str,
         state: &str,
         code_challenge: &str,
-        scopes: &[String],
+        scopes: impl IntoIterator<Item = S>,
     ) -> String {
         build_github_authorize_url(&self.cfg, redirect_uri, state, code_challenge, scopes)
     }
@@ -473,11 +463,16 @@ impl GithubLogin {
         code_verifier: Option<&str>,
         _nonce: Option<&str>,
     ) -> LoginFlow {
+        let first =
+            match (given(code), given(redirect_uri), given(code_verifier)) {
+                (Some(code), Some(redirect_uri), Some(code_verifier)) => Some(
+                    build_token_exchange(&self.cfg, code, redirect_uri, code_verifier),
+                ),
+                _ => None,
+            };
         LoginFlow {
             req: Callback {
-                code: code.map(|c| Zeroizing::new(c.to_string())),
-                redirect_uri: redirect_uri.map(str::to_string),
-                code_verifier: code_verifier.map(|v| Zeroizing::new(v.to_string())),
+                first,
                 answer: None,
             },
             state: FlowState::default(),
@@ -493,7 +488,7 @@ impl GithubLogin {
             return done.clone();
         }
         loop {
-            let request = match flow.inflight.take() {
+            let mut request = match flow.inflight.take() {
                 Some(parked) => parked,
                 None => match self.step(flow) {
                     Turn::Identify(p) => return finish(flow, LoginStep::Identity(p)),
@@ -512,7 +507,7 @@ impl GithubLogin {
                             return finish(flow, LoginStep::Outage { retry_after: None });
                         }
                         flow.turns += 1;
-                        let rendered = self.render(&hop, flow.state.access_token.as_ref());
+                        let rendered = self.render(&mut hop, flow.state.access_token.as_ref());
                         wipe_hop(&mut hop);
                         match rendered {
                             Ok(r) => r,
@@ -524,7 +519,7 @@ impl GithubLogin {
                     }
                 },
             };
-            match ex.exchange(&request) {
+            match ex.exchange(&mut request) {
                 Fetched::Pending => {
                     flow.inflight = Some(request);
                     return LoginStep::Pending;
@@ -562,22 +557,11 @@ impl GithubLogin {
     /// The `complete_login` step machine, over the flow's own state.
     fn step(&self, flow: &mut LoginFlow) -> Turn {
         let Some((status, fields, body, request_url)) = flow.req.answer.take() else {
-            let req = &flow.req;
-
-            let (Some(code), Some(redirect_uri), Some(code_verifier)) = (
-                given(req.code.as_deref().map(String::as_str)),
-                given(req.redirect_uri.as_deref()),
-                given(req.code_verifier.as_deref().map(String::as_str)),
-            ) else {
+            let Some(first) = flow.req.first.take() else {
                 tracing::info!(module = "github", "github login: declined, the callback lacks its code, redirect_uri or code_verifier (or one is empty)");
                 return Turn::Decline;
             };
-            return Turn::Exchange(build_token_exchange(
-                &self.cfg,
-                code,
-                redirect_uri,
-                code_verifier,
-            ));
+            return Turn::Exchange(first);
         };
         let body = body.as_str();
 
@@ -684,9 +668,10 @@ impl GithubLogin {
     /// headers, then the default `accept: */*` when the hop set none). An authenticated hop carries
     /// `bearer`, which the chip writes as `authorization` first (after `content-type`, if any).
     ///
-    /// The plugin never holds the secret's or the bearer's bytes here: the body is a [`FormBody`]
-    /// the SDK encodes at the wire.
-    fn render(&self, hop: &LoginHop, bearer: Option<&Cred>) -> Result<HopRequest, Refused> {
+    /// The hop's method, URL and headers MOVE into the request (the hop is spent, its form values
+    /// wiped by the caller); the plugin never holds the secret's or the bearer's bytes here: the body
+    /// is a [`FormBody`] the SDK encodes at the wire.
+    fn render(&self, hop: &mut LoginHop, bearer: Option<&Cred>) -> Result<HopRequest, Refused> {
         vet_hop_url(&hop.url, &self.allowed_hosts)?;
 
         if bearer.is_some_and(|b| !b.is_field_value()) {
@@ -714,33 +699,50 @@ impl GithubLogin {
             body = body.sealed(field, secret);
             sealed = true;
         }
-        let method = match hop.method.as_str() {
-            m if !m.is_empty() && m.bytes().all(|b| b.is_ascii_alphabetic()) => m.to_string(),
-            _ => {
-                tracing::warn!(
-                    module = "github",
-                    "github login: hop refused, method is not a non-empty alphabetic token"
-                );
-                return Err(Refused);
-            }
-        };
+        if hop.method.is_empty() || !hop.method.bytes().all(|b| b.is_ascii_alphabetic()) {
+            tracing::warn!(
+                module = "github",
+                "github login: hop refused, method is not a non-empty alphabetic token"
+            );
+            return Err(Refused);
+        }
+        let method = std::mem::take(&mut hop.method);
+        let target = std::mem::take(&mut hop.url);
 
-        let mut fields = Vec::new();
-        if !hop.form.is_empty() || sealed {
-            fields.push((
-                "content-type".to_string(),
-                "application/x-www-form-urlencoded".to_string(),
-            ));
+        // One slot per field, sized once: `content-type` when the hop has a form body, each of the
+        // hop's own headers, and the default `accept` when it set none.
+        let content_type = !hop.form.is_empty() || sealed;
+        let accepts = hop
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("accept"));
+        let mut fields = vec![
+            (Vec::new(), Vec::new());
+            usize::from(content_type) + hop.headers.len() + usize::from(!accepts)
+        ];
+        let mut slots = fields.iter_mut();
+        if content_type {
+            if let Some(slot) = slots.next() {
+                *slot = (
+                    Vec::from(*b"content-type"),
+                    Vec::from(*b"application/x-www-form-urlencoded"),
+                );
+            }
         }
-        for (name, value) in &hop.headers {
-            fields.push(sanitize_hop_header(name, value)?);
+        for (name, value) in std::mem::take(&mut hop.headers) {
+            let (name, value) = sanitize_hop_header(name, value)?;
+            if let Some(slot) = slots.next() {
+                *slot = (name.into_bytes(), value.into_bytes());
+            }
         }
-        if !fields.iter().any(|(n, _)| n == "accept") {
-            fields.push(("accept".to_string(), "*/*".to_string()));
+        if !accepts {
+            if let Some(slot) = slots.next() {
+                *slot = (Vec::from(*b"accept"), Vec::from(*b"*/*"));
+            }
         }
         Ok(HopRequest {
             method,
-            target: hop.url.clone(),
+            target,
             fields,
             bearer: bearer.cloned(),
             body,
@@ -756,6 +758,10 @@ fn text_of(bytes: Vec<u8>) -> Zeroizing<String> {
         Ok(text) => Zeroizing::new(text),
         Err(e) => {
             let mut bytes = e.into_bytes();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "error: a reply body that is not UTF-8 is re-encoded lossily once, on the error path"
+            )]
             let text = Zeroizing::new(String::from_utf8_lossy(&bytes).into_owned());
             bytes.zeroize();
             text
@@ -911,26 +917,31 @@ fn loggable(code: &str) -> &str {
 ///   lacking `read:org`, the operator's to fix (an outage, at warn); anything else is an outage.
 fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str) -> Turn {
     let path = hop.path();
-    if status >= 500 || status == 429 {
-        let retry_after = retry_hint_at(fields, std::time::SystemTime::now());
-        tracing::warn!(
-            module = "github",
-            status,
-            hop = path,
-            retry_after,
-            "github login: the identity provider is unavailable"
-        );
-        return Turn::Outage { retry_after };
-    }
-    if status == 403 && rate_limited(fields) {
-        let retry_after = retry_hint_at(fields, std::time::SystemTime::now());
-        tracing::warn!(
-            module = "github",
-            status,
-            hop = path,
-            retry_after,
-            "github login: GitHub's API rate limit is spent"
-        );
+    let unavailable = status >= 500 || status == 429;
+    if unavailable || (status == 403 && rate_limited(fields)) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "error: the wall clock is read once, only when the IdP answered unavailable or rate limited, to turn its reset into a retry hint"
+        )]
+        let now = std::time::SystemTime::now();
+        let retry_after = retry_hint_at(fields, now);
+        if unavailable {
+            tracing::warn!(
+                module = "github",
+                status,
+                hop = path,
+                retry_after,
+                "github login: the identity provider is unavailable"
+            );
+        } else {
+            tracing::warn!(
+                module = "github",
+                status,
+                hop = path,
+                retry_after,
+                "github login: GitHub's API rate limit is spent"
+            );
+        }
         return Turn::Outage { retry_after };
     }
     match hop {
@@ -1017,15 +1028,16 @@ fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str) -> Tu
 
 /// GitHub's `error` code from a token response body (JSON `error` or form `error=`), if any. Only
 /// the `error` member is decoded: the access token beside it is skipped, never copied.
-fn github_error(body: &str) -> Option<String> {
+fn github_error(body: &str) -> Option<Cow<'_, str>> {
     /// The `error` member alone; every other member is ignored unread.
     #[derive(serde::Deserialize)]
-    struct ErrorMember {
-        error: Option<String>,
+    struct ErrorMember<'a> {
+        #[serde(borrow)]
+        error: Option<Cow<'a, str>>,
     }
     let trimmed = body.trim();
     if trimmed.starts_with('{') {
-        return serde_json::from_str::<ErrorMember>(trimmed).ok()?.error;
+        return serde_json::from_str::<ErrorMember<'_>>(trimmed).ok()?.error;
     }
     if trimmed.starts_with('[') {
         return None;
@@ -1033,7 +1045,17 @@ fn github_error(body: &str) -> Option<String> {
     trimmed
         .split('&')
         .find_map(|p| p.strip_prefix("error="))
-        .map(|v| String::from_utf8_lossy(&crate::form_decode(v)).into_owned())
+        .map(|v| {
+            if !v.contains(['+', '%']) {
+                return Cow::Borrowed(v);
+            }
+            // Decoded bytes that are not UTF-8 are no loggable code (`loggable` prints them as
+            // unrecognised, as it does the U+FFFD they would read as).
+            match String::from_utf8(std::mem::take(&mut *crate::form_decode(v))) {
+                Ok(code) => Cow::Owned(code),
+                Err(_) => Cow::Borrowed("\u{fffd}"),
+            }
+        })
 }
 
 /// The RFC 6749 §5.2 error codes a `400`/`401` token answer declines the sign-in with.

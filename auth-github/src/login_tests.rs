@@ -96,7 +96,7 @@ impl Script {
 
 /// A request's header fields as the SDK frames them (the chip's sealed bearer included), read
 fn plain(r: &HopRequest) -> Vec<(String, String)> {
-    let wire = r.wire(MAX_HOP_REPLY_BYTES).expect("the hop frames");
+    let wire = r.clone().wire(MAX_HOP_REPLY_BYTES).expect("the hop frames");
     let head = chip::framed_head(&wire);
     let block_at = r.method.len() + split(&r.target).expect("the target splits").1.len();
     String::from_utf8(head[block_at..].to_vec())
@@ -122,7 +122,7 @@ fn body_text(r: &HopRequest) -> String {
 }
 
 impl Exchange for Script {
-    fn exchange(&mut self, request: &HopRequest) -> Fetched {
+    fn exchange(&mut self, request: &mut HopRequest) -> Fetched {
         self.issued.push(request.clone());
         if self.pend_first && !self.pended.contains(request) {
             self.pended.push(request.clone());
@@ -767,12 +767,15 @@ fn red_r1_prod0_7_a_hop_with_an_invalid_method_is_refused_not_sent_as_post() {
     for bad in ["", "GET ", "G3T", "GE\r\nT"] {
         hop.method = bad.to_string();
         assert!(
-            l.render(&hop, None).is_err(),
+            l.render(&mut hop.clone(), None).is_err(),
             "method {bad:?} must be refused"
         );
     }
     hop.method = "GET".to_string();
-    assert_eq!(l.render(&hop, None).expect("valid").method, "GET");
+    assert_eq!(
+        l.render(&mut hop.clone(), None).expect("valid").method,
+        "GET"
+    );
 }
 
 fn busbar_auth_github_plugin_hop() -> busbar_contract::auth::LoginHop {
@@ -1234,8 +1237,8 @@ fn each_flow_owns_its_state_and_a_finished_one_holds_nothing() {
         assert!(f.state.access_token.is_none() && f.state.user.is_none());
         assert!(f.req.answer.is_none(), "the token response is cleared");
         assert!(
-            f.req.code.is_none() && f.req.code_verifier.is_none(),
-            "the code and the verifier are wiped"
+            f.req.first.is_none(),
+            "the first hop, which carried the code and the verifier, is spent"
         );
     }
 }
@@ -1480,7 +1483,9 @@ mod logging {
             secret_form_field: None,
             headers: Vec::new(),
         };
-        let refused = tracing::subscriber::with_default(cap.subscriber(), || l.render(&hop, None));
+        let refused = tracing::subscriber::with_default(cap.subscriber(), || {
+            l.render(&mut hop.clone(), None)
+        });
         assert_eq!(refused, Err(Refused));
         assert!(cap.contains("elsewhere.example"), "{:?}", cap.messages());
         assert!(cap.contains("allow"), "{:?}", cap.messages());
@@ -1699,7 +1704,7 @@ fn the_hop_bodies_are_wiped_on_drop() {
     let mut s = Script::happy();
     let mut f = flow(&l);
     identity(l.drive(&mut f, &mut s));
-    assert!(f.req.code.is_none() && f.req.code_verifier.is_none());
+    assert!(f.req.first.is_none());
     assert!(f.req.answer.is_none() && f.inflight.is_none());
     assert!(f.state.access_token.is_none() && f.state.user.is_none());
     wipes(&s.issued[0].body);

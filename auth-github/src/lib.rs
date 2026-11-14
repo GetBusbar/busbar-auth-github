@@ -33,9 +33,59 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+// busbar:request-path
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::disallowed_macros,
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        clippy::redundant_clone,
+        clippy::format_push_string,
+        clippy::needless_collect,
+        clippy::or_fun_call,
+        clippy::needless_pass_by_value,
+        clippy::allow_attributes,
+        clippy::allow_attributes_without_reason
+    )
+)]
 pub(crate) mod door;
+// busbar:request-path
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::disallowed_macros,
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        clippy::redundant_clone,
+        clippy::format_push_string,
+        clippy::needless_collect,
+        clippy::or_fun_call,
+        clippy::needless_pass_by_value,
+        clippy::allow_attributes,
+        clippy::allow_attributes_without_reason
+    )
+)]
 pub(crate) mod guard;
+// busbar:request-path
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::disallowed_macros,
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        clippy::redundant_clone,
+        clippy::format_push_string,
+        clippy::needless_collect,
+        clippy::or_fun_call,
+        clippy::needless_pass_by_value,
+        clippy::allow_attributes,
+        clippy::allow_attributes_without_reason
+    )
+)]
 pub(crate) mod login;
+// Boot-time settings reading: cold, so it carries no request-path marker.
+pub(crate) mod settings;
 
 use busbar_contract::abi::sdk::cred::{json_text_members, Cred};
 use busbar_contract::auth::{LoginHop, Principal};
@@ -178,14 +228,24 @@ pub(crate) fn is_scope_token(s: &str) -> bool {
 /// order preserved and de-duplicated. An extra scope that is not a valid RFC 6749 scope-token is
 /// silently dropped (defence-in-depth: the host is trusted, but a malformed scope must not reach
 /// the authorize URL).
-fn scope_value(cfg: &GitHubConfig, extra: &[String]) -> String {
-    let mut scopes: Vec<String> = Vec::new();
-    for s in cfg.scopes.iter().chain(extra.iter()) {
-        if is_scope_token(s) && !scopes.iter().any(|x| x == s) {
-            scopes.push(s.clone());
+fn scope_value<S: AsRef<str>>(cfg: &GitHubConfig, extra: impl IntoIterator<Item = S>) -> String {
+    // A scope token holds no space, so the value written so far is searched split on spaces.
+    let mut out = String::new();
+    let mut add = |s: &str| {
+        if is_scope_token(s) && !out.split(' ').any(|x| x == s) {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(s);
         }
+    };
+    for s in &cfg.scopes {
+        add(s);
     }
-    scopes.join(" ")
+    for s in extra {
+        add(s.as_ref());
+    }
+    out
 }
 
 /// Build the GitHub **authorization-code** authorize URL: `response_type=code`, `client_id`,
@@ -196,12 +256,12 @@ fn scope_value(cfg: &GitHubConfig, extra: &[String]) -> String {
 /// GitHub supports S256 PKCE on the web authorization-code flow (2024+); the `code_challenge` the
 /// kernel minted is always sent. A GitHub OAuth App that has not opted into PKCE simply ignores it, and the
 /// paired `code_verifier` still rides the token exchange harmlessly. See the crate README's PKCE note.
-pub(crate) fn build_github_authorize_url(
+pub(crate) fn build_github_authorize_url<S: AsRef<str>>(
     cfg: &GitHubConfig,
     redirect_uri: &str,
     state: &str,
     code_challenge: &str,
-    extra_scopes: &[String],
+    extra_scopes: impl IntoIterator<Item = S>,
 ) -> String {
     format!(
         "{}?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256",

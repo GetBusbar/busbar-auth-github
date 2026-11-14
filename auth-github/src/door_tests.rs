@@ -238,7 +238,7 @@ struct Recording<'a> {
 }
 
 impl Exchange for Recording<'_> {
-    fn exchange(&mut self, request: &HopRequest) -> Fetched {
+    fn exchange(&mut self, request: &mut HopRequest) -> Fetched {
         self.needs.push(self.need);
         self.targets.push(request.target.clone());
         Fetched::Pending

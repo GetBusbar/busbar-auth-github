@@ -152,7 +152,10 @@ fn malformed_percent_escapes_in_form_tokens_are_preserved_on_the_actual_bearer()
             } else {
                 format!("authorization: Bearer token{suffix}\r\n").into_bytes()
             };
-            let wire = script.issued[1].wire(MAX_HOP_REPLY_BYTES).expect("frames");
+            let wire = script.issued[1]
+                .clone()
+                .wire(MAX_HOP_REPLY_BYTES)
+                .expect("frames");
             assert!(chip::framed_head(&wire)
                 .windows(expected.len())
                 .any(|window| window == expected));
@@ -167,7 +170,12 @@ fn trailing_operator_slashes_do_not_change_any_login_endpoint() {
         .replace("https://github.com\"", "https://github.com///\"");
     let login = GithubLogin::open(&settings, Some(SECRET)).expect("opens");
     assert!(login
-        .begin_login("https://node.example/auth/token", "state", "challenge", &[])
+        .begin_login(
+            "https://node.example/auth/token",
+            "state",
+            "challenge",
+            std::iter::empty::<&str>()
+        )
         .starts_with("https://github.com/login/oauth/authorize?"));
     let mut script = Script::happy();
     assert_eq!(
@@ -211,7 +219,7 @@ fn a_rendered_secret_only_form_has_its_content_type_and_sealed_value() {
         secret_form_field: Some("client_secret".into()),
         headers: Vec::new(),
     };
-    let request = login().render(&hop, None).expect("renders");
+    let request = login().render(&mut hop.clone(), None).expect("renders");
     assert_eq!(body_text(&request), format!("client_secret={SECRET}"));
     assert!(plain(&request).contains(&(
         "content-type".into(),
@@ -231,8 +239,9 @@ fn malformed_hop_methods_are_explained_refusals_without_rendering_secrets() {
             headers: Vec::new(),
         };
         let cap = crate::diagnostics::GithubDiagnostics::default();
-        let result =
-            tracing::subscriber::with_default(cap.subscriber(), || login().render(&hop, None));
+        let result = tracing::subscriber::with_default(cap.subscriber(), || {
+            login().render(&mut hop.clone(), None)
+        });
         assert_eq!(result, Err(Refused));
         assert!(cap.contains("method"), "{:?}", cap.messages());
         assert!(!cap.contains(SECRET) && !cap.contains("injected"));
