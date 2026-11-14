@@ -281,10 +281,15 @@ fn scope_value<S: AsRef<str>>(cfg: &GitHubConfig, extra: impl IntoIterator<Item 
 
 /// The scopes [`scope_value`] joins, borrowed: the configured ones plus `extra`, order preserved,
 /// de-duplicated, an `extra` that is not a scope-token dropped.
-fn scopes_of<'a>(cfg: &'a GitHubConfig, extra: &'a [String]) -> Vec<&'a str> {
+fn scopes_of<'a, S: AsRef<str>>(cfg: &'a GitHubConfig, extra: &'a [S]) -> Vec<&'a str> {
     let mut scopes: Vec<&str> = Vec::with_capacity(cfg.scopes.len() + extra.len());
-    for s in cfg.scopes.iter().chain(extra.iter()) {
-        if is_scope_token(s) && !scopes.contains(&s.as_str()) {
+    for s in cfg
+        .scopes
+        .iter()
+        .map(String::as_str)
+        .chain(extra.iter().map(|s| s.as_ref()))
+    {
+        if is_scope_token(s) && !scopes.contains(&s) {
             scopes.push(s);
         }
     }
@@ -314,7 +319,8 @@ pub(crate) fn build_github_authorize_url<S: AsRef<str>>(
     const CHALLENGE: &str = "&code_challenge=";
     const METHOD: &str = "&code_challenge_method=S256";
     let base = cfg.authorize_base.trim_end_matches('/');
-    let scopes = scopes_of(cfg, extra_scopes);
+    let extra: Vec<S> = extra_scopes.into_iter().collect();
+    let scopes = scopes_of(cfg, &extra);
     // The one allocation, sized exactly: the scopes join with a percent-encoded space.
     let len = base.len()
         + AUTHORIZE.len()

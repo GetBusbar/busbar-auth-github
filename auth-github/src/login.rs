@@ -475,7 +475,7 @@ impl GithubLogin {
 
     /// Run `flow` as far as it goes without waiting: the hop loop, over `ex`. A finished flow
     /// keeps its answer: a re-call answers it again, never re-running the hops.
-    #[cfg_attr(not(test), allow(dead_code))] // The door drives with `drive_once`.
+    #[cfg(test)] // The door drives with `drive_once`.
     pub fn drive(&self, flow: &mut LoginFlow, ex: &mut dyn Exchange) -> LoginStep {
         self.run(flow, ex, Keep::Answer)
     }
@@ -575,7 +575,7 @@ impl GithubLogin {
         // answer that is no 2xx is the IdP not answering this hop, an outage (the host answers
         // 503, retryable); the step carries the IdP's retry hint when it gave one.
         if !(200..300).contains(&status) {
-            let turn = refused_answer(hop, status, &fields, body, ex);
+            let turn = refused_answer(hop, status, &fields, body);
             flow.state = FlowState::default();
             return turn;
         }
@@ -923,13 +923,7 @@ fn loggable(code: &str) -> &str {
 /// * `/user`, `/user/orgs`: a 401 (the token is not accepted) is declined; a 403 that is GitHub's
 ///   rate limit is an outage carrying its retry hint; any other 403 on `/user/orgs` is the token
 ///   lacking `read:org`, the operator's to fix (an outage, at warn); anything else is an outage.
-fn refused_answer(
-    hop: Hop,
-    status: u16,
-    fields: &ReplyFields,
-    body: &str,
-    ex: &mut dyn Exchange,
-) -> Turn {
+fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str) -> Turn {
     let path = hop.path();
     let unavailable = status >= 500 || status == 429;
     if unavailable || (status == 403 && rate_limited(fields)) {
@@ -1133,7 +1127,7 @@ fn token_refusal(body: &str) -> Turn {
 #[derive(Clone, Copy)]
 enum Keep {
     /// The answer itself.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     Answer,
     /// An outage (its caller drops the flow).
     Outage,
@@ -1144,6 +1138,7 @@ fn finish(flow: &mut LoginFlow, step: LoginStep, keep: Keep) -> LoginStep {
     flow.state = FlowState::default();
     flow.req = Callback::default();
     flow.done = Some(match keep {
+        #[cfg(test)]
         Keep::Answer => step.clone(),
         Keep::Outage => LoginStep::Outage { retry_after: None },
     });

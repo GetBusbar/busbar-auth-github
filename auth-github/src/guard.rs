@@ -8,9 +8,7 @@
 //! definition. The operator's `security.{allow,blocked}_metadata_hosts` / `allow_all_metadata` do not
 //! reach the hop vetting, so only the hardcoded denylist is here.
 
-use busbar_contract::net::{
-    extract_normalized_host, host_is_cloud_metadata, host_is_private_or_loopback, scheme_is,
-};
+use busbar_contract::net::{extract_normalized_host, host_is_cloud_metadata, scheme_is};
 use foldhash::HashSet;
 
 /// A hop the guard refuses: no request is built, and nothing (the secret least of all) is sent.
