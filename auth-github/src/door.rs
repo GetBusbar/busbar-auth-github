@@ -166,7 +166,7 @@ impl Stamp for HostMono {
 }
 
 /// The host's monotonic clock now, through the op's connector; `None` when no host is lent or its
-/// clock does not answer (an unreadable clock permits neither keeping nor serving a short answer).
+/// clock does not answer (the store then reads its newest stamp as now: see [`Answered::newest`]).
 fn host_mono(
     host: Option<&Host<busbar_contract::plugin::markers::AuthKind>>,
     ticket: Ticket,
@@ -176,7 +176,7 @@ fn host_mono(
         _ => {
             tracing::warn!(
                 module = "github",
-                "github login: no host clock reading; a short answer is neither kept nor served"
+                "github login: no host clock reading; the short-answer store reads its newest stamp as now"
             );
             None
         }
@@ -210,6 +210,13 @@ impl<T: Stamp> Answered<T> {
     /// Whether none is kept.
     pub(crate) fn is_empty(&self) -> bool {
         self.by_ticket.is_empty()
+    }
+
+    /// The newest stamp kept, if any: what the store reads as now when the host's clock does not
+    /// answer, so an unreadable clock neither drops a short answer nor expires the rest (the cap
+    /// still bounds the store).
+    pub(crate) fn newest(&self) -> Option<T> {
+        self.by_age.last_key_value().map(|(&(stamp, _), _)| stamp)
     }
 
     /// Whether an identity is kept for `ticket`.
@@ -543,10 +550,13 @@ fn identify(
 ) -> Outcome {
     let outcome = login_identity(&p, buf, out);
     if outcome == Outcome::Failed {
-        if let Some(at) = host_mono(host, ticket) {
-            let evicted = keep(&mut g.answered(), ANSWERED_MAX, at, ticket, p);
-            warn_evicted(evicted);
-        }
+        let read = host_mono(host, ticket);
+        let evicted = {
+            let mut answered = g.answered();
+            let at = read.or_else(|| answered.newest()).unwrap_or(HostMono(0));
+            keep(&mut answered, ANSWERED_MAX, at, ticket, p)
+        };
+        warn_evicted(evicted);
     }
     outcome
 }
@@ -582,7 +592,7 @@ impl SafeSlot for Complete {
             let now = if answered.is_empty() {
                 None
             } else {
-                host_mono(h.host(), ticket)
+                host_mono(h.host(), ticket).or_else(|| answered.newest())
             };
             if let Some(now) = now {
                 let before = answered.len();
