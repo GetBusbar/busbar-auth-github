@@ -741,8 +741,8 @@ impl GithubLogin {
         if content_type {
             if let Some(slot) = slots.next() {
                 *slot = (
-                    Vec::from(*b"content-type"),
-                    Vec::from(*b"application/x-www-form-urlencoded"),
+                    crate::cold::field_bytes(b"content-type"),
+                    crate::cold::field_bytes(b"application/x-www-form-urlencoded"),
                 );
             }
         }
@@ -754,7 +754,10 @@ impl GithubLogin {
         }
         if !accepts {
             if let Some(slot) = slots.next() {
-                *slot = (Vec::from(*b"accept"), Vec::from(*b"*/*"));
+                *slot = (
+                    crate::cold::field_bytes(b"accept"),
+                    crate::cold::field_bytes(b"*/*"),
+                );
             }
         }
         Ok(HopRequest {

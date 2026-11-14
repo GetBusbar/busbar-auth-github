@@ -14,3 +14,10 @@ pub(crate) fn lossy_text(bytes: &[u8]) -> String {
 pub(crate) fn unreadable_link() -> String {
     String::from('\u{fffd}')
 }
+
+/// An owned copy of a fixed header name or value, for the field list of one hop.
+#[cold]
+#[inline(never)]
+pub(crate) fn field_bytes(text: &[u8]) -> Vec<u8> {
+    text.to_vec()
+}
