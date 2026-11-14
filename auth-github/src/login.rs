@@ -46,6 +46,7 @@ use busbar_contract::net::scheme_is;
 use foldhash::HashSet;
 use std::borrow::Cow;
 use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::{Zeroize, Zeroizing};
 
 /// The per-hop request timeout.
@@ -339,6 +340,18 @@ pub trait Exchange {
     /// Send `request` (or, re-issued, answer its stored result). The first send frames the hop
     /// ([`HopRequest::wire`]), which moves the request's method and fields into the exchange.
     fn exchange(&mut self, request: &mut HopRequest) -> Fetched;
+
+    /// The wall clock now, from the host the exchange runs over (the kernel's one clock, so the
+    /// plugin reads no clock of its own); `None` when it offers no reading. Read only when the IdP
+    /// answered unavailable or rate limited, to turn its reset into a retry hint.
+    #[cfg(not(test))]
+    fn wall_now(&mut self) -> Option<SystemTime>;
+
+    /// The wall clock now: a test exchange reads the process clock.
+    #[cfg(test)]
+    fn wall_now(&mut self) -> Option<SystemTime> {
+        Some(SystemTime::now())
+    }
 }
 
 /// Where one `drive` left the login.
@@ -490,7 +503,7 @@ impl GithubLogin {
         loop {
             let mut request = match flow.inflight.take() {
                 Some(parked) => parked,
-                None => match self.step(flow) {
+                None => match self.step(flow, ex) {
                     Turn::Identify(p) => return finish(flow, LoginStep::Identity(p)),
                     Turn::Decline => return finish(flow, LoginStep::BadCredential),
 
@@ -555,7 +568,7 @@ impl GithubLogin {
     }
 
     /// The `complete_login` step machine, over the flow's own state.
-    fn step(&self, flow: &mut LoginFlow) -> Turn {
+    fn step(&self, flow: &mut LoginFlow, ex: &mut dyn Exchange) -> Turn {
         let Some((status, fields, body, request_url)) = flow.req.answer.take() else {
             let Some(first) = flow.req.first.take() else {
                 tracing::info!(module = "github", "github login: declined, the callback lacks its code, redirect_uri or code_verifier (or one is empty)");
@@ -570,7 +583,7 @@ impl GithubLogin {
         // answer that is no 2xx is the IdP not answering this hop, an outage (the host answers
         // 503, retryable); the step carries the IdP's retry hint when it gave one.
         if !(200..300).contains(&status) {
-            let turn = refused_answer(hop, status, &fields, body);
+            let turn = refused_answer(hop, status, &fields, body, ex);
             flow.state = FlowState::default();
             return turn;
         }
@@ -758,11 +771,11 @@ fn text_of(bytes: Vec<u8>) -> Zeroizing<String> {
         Ok(text) => Zeroizing::new(text),
         Err(e) => {
             let mut bytes = e.into_bytes();
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "error: a reply body that is not UTF-8 is re-encoded lossily once, on the error path"
-            )]
-            let text = Zeroizing::new(String::from_utf8_lossy(&bytes).into_owned());
+            // Bytes that are not UTF-8 always decode to an owned, re-encoded text: it is moved out.
+            let text = Zeroizing::new(match String::from_utf8_lossy(&bytes) {
+                Cow::Owned(text) => text,
+                Cow::Borrowed(text) => String::from(text),
+            });
             bytes.zeroize();
             text
         }
@@ -874,17 +887,20 @@ fn secs(v: &str) -> Option<u64> {
 /// The IdP's retry hint at the wall-clock time `at`. Absolute times (an HTTP-date `retry-after`, a
 /// reset) require a usable wall clock. A delta Retry-After remains meaningful when the clock is
 /// unavailable; never reinterpret an absolute time as a delay from epoch zero.
-fn retry_hint_at(fields: &ReplyFields, at: std::time::SystemTime) -> Option<u64> {
-    match at.duration_since(std::time::UNIX_EPOCH) {
+fn retry_hint_at(fields: &ReplyFields, at: SystemTime) -> Option<u64> {
+    match at.duration_since(UNIX_EPOCH) {
         Ok(now) => retry_hint(fields, now.as_secs()),
-        Err(_) => {
-            tracing::warn!(
-                module = "github",
-                "github login: wall clock unavailable; omitting any absolute rate-limit reset hint"
-            );
-            fields.retry_after.as_deref().and_then(secs)
-        }
+        Err(_) => delta_hint(fields),
     }
+}
+
+/// The IdP's retry hint with no usable wall clock: only a delta `retry-after`, said at warn.
+fn delta_hint(fields: &ReplyFields) -> Option<u64> {
+    tracing::warn!(
+        module = "github",
+        "github login: wall clock unavailable; omitting any absolute rate-limit reset hint"
+    );
+    fields.retry_after.as_deref().and_then(secs)
 }
 
 /// The most bytes of an IdP error code a log prints.
@@ -915,16 +931,20 @@ fn loggable(code: &str) -> &str {
 /// * `/user`, `/user/orgs`: a 401 (the token is not accepted) is declined; a 403 that is GitHub's
 ///   rate limit is an outage carrying its retry hint; any other 403 on `/user/orgs` is the token
 ///   lacking `read:org`, the operator's to fix (an outage, at warn); anything else is an outage.
-fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str) -> Turn {
+fn refused_answer(
+    hop: Hop,
+    status: u16,
+    fields: &ReplyFields,
+    body: &str,
+    ex: &mut dyn Exchange,
+) -> Turn {
     let path = hop.path();
     let unavailable = status >= 500 || status == 429;
     if unavailable || (status == 403 && rate_limited(fields)) {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "error: the wall clock is read once, only when the IdP answered unavailable or rate limited, to turn its reset into a retry hint"
-        )]
-        let now = std::time::SystemTime::now();
-        let retry_after = retry_hint_at(fields, now);
+        let retry_after = match ex.wall_now() {
+            Some(now) => retry_hint_at(fields, now),
+            None => delta_hint(fields),
+        };
         if unavailable {
             tracing::warn!(
                 module = "github",
