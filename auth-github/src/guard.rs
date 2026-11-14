@@ -67,7 +67,12 @@ pub fn vet_hop_url(url: &str, allowed: &HashSet<String>) -> Result<(), Refused> 
         );
         return Err(Refused);
     };
-    if !allowed.contains(&host.to_ascii_lowercase()) {
+    let lower = if host.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(host.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(host.as_str())
+    };
+    if !allowed.contains(lower.as_ref()) {
         tracing::warn!(
             module = "github",
             host = ?host,
@@ -98,7 +103,10 @@ pub fn sanitize_hop_header(name: &str, value: &str) -> Result<(String, String), 
     if bad(name) || bad(value) {
         return refuse("a header carries CR, LF or NUL");
     }
-    if FORBIDDEN_HOP_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
+    if FORBIDDEN_HOP_HEADERS
+        .iter()
+        .any(|forbidden| name.eq_ignore_ascii_case(forbidden))
+    {
         return refuse("a header the hop may not set");
     }
     if name.is_empty() || !name.bytes().all(is_tchar) {

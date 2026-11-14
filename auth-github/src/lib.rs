@@ -36,6 +36,7 @@
 pub(crate) mod door;
 pub(crate) mod guard;
 pub(crate) mod login;
+pub(crate) mod reply_probe;
 
 use busbar_contract::abi::sdk::cred::{json_text_members, Cred};
 use busbar_contract::auth::{LoginHop, Principal};
@@ -113,6 +114,7 @@ pub(crate) struct GitHubConfig {
 }
 
 /// The authorize endpoint URL (`{authorize_base}/login/oauth/authorize`).
+#[cfg(test)]
 fn authorize_endpoint(cfg: &GitHubConfig) -> String {
     format!(
         "{}/login/oauth/authorize",
@@ -121,14 +123,15 @@ fn authorize_endpoint(cfg: &GitHubConfig) -> String {
 }
 /// The token endpoint URL (`{token_base}/login/oauth/access_token`).
 fn token_endpoint(cfg: &GitHubConfig) -> String {
-    format!(
-        "{}/login/oauth/access_token",
-        cfg.token_base.trim_end_matches('/')
-    )
+    [
+        cfg.token_base.trim_end_matches('/'),
+        "/login/oauth/access_token",
+    ]
+    .concat()
 }
 /// The `/user` endpoint URL (`{api_base}/user`).
 fn user_endpoint(cfg: &GitHubConfig) -> String {
-    format!("{}/user", cfg.api_base.trim_end_matches('/'))
+    [cfg.api_base.trim_end_matches('/'), "/user"].concat()
 }
 /// The `/user/orgs` endpoint URL (`{api_base}/user/orgs?per_page=100`): its first page. GitHub
 /// paginates this list (30 entries a page by default; `per_page=100` is its most). The login follows
@@ -136,10 +139,12 @@ fn user_endpoint(cfg: &GitHubConfig) -> String {
 /// [`login::MAX_ORG_PAGES`] pages, each subject to the reply byte cap and to [`ORGS_PER_PAGE`]
 /// entries; past that the org list is logged as truncated.
 fn orgs_endpoint(cfg: &GitHubConfig) -> String {
-    format!(
-        "{}/user/orgs?per_page={ORGS_PER_PAGE}",
-        cfg.api_base.trim_end_matches('/')
-    )
+    const PAGE: &str = "/user/orgs?per_page=100";
+    const _: () = assert!(
+        ORGS_PER_PAGE == 100,
+        "the first page's query names ORGS_PER_PAGE"
+    );
+    [cfg.api_base.trim_end_matches('/'), PAGE].concat()
 }
 
 /// The org entries one `/user/orgs` page is asked for (`per_page`, GitHub's most). A page that
@@ -149,7 +154,8 @@ pub(crate) const ORGS_PER_PAGE: usize = 100;
 
 /// Percent-encode `s` for a URL QUERY-component value (RFC 3986 unreserved kept literal, everything
 /// else `%`-escaped). Used only for the authorize URL; the token-exchange form is encoded by the
-/// SDK's `FormBody`.
+/// SDK's `FormBody`. The authorize URL is built with [`push_pct`]; this is its test oracle.
+#[cfg(test)]
 fn pct(s: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(s.len());
@@ -168,6 +174,31 @@ fn pct(s: &str) -> String {
     out
 }
 
+/// A byte RFC 3986 keeps literal in a query component (`unreserved`).
+fn unreserved(b: u8) -> bool {
+    matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~')
+}
+
+/// The length of `s` percent-encoded ([`push_pct`]).
+fn pct_len(s: &str) -> usize {
+    s.bytes().map(|b| if unreserved(b) { 1 } else { 3 }).sum()
+}
+
+/// Append `s` to `out`, percent-encoded for a URL QUERY-component value (RFC 3986 unreserved kept
+/// literal, everything else `%`-escaped).
+fn push_pct(out: &mut String, s: &str) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for &b in s.as_bytes() {
+        if unreserved(b) {
+            out.push(char::from(b));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(b >> 4)]));
+            out.push(char::from(HEX[usize::from(b & 0x0f)]));
+        }
+    }
+}
+
 /// Whether `s` is a valid RFC 6749 S3.3 scope-token: `1*( %x21 / %x23-5B / %x5D-7E )`.
 pub(crate) fn is_scope_token(s: &str) -> bool {
     !s.is_empty()
@@ -178,7 +209,8 @@ pub(crate) fn is_scope_token(s: &str) -> bool {
 /// The space-delimited `scope` value: the configured scopes plus `extra` (the host's requested scopes),
 /// order preserved and de-duplicated. An extra scope that is not a valid RFC 6749 scope-token is
 /// silently dropped (defence-in-depth: the host is trusted, but a malformed scope must not reach
-/// the authorize URL).
+/// the authorize URL). The authorize URL is built from [`scopes_of`]; this is its test oracle.
+#[cfg(test)]
 fn scope_value(cfg: &GitHubConfig, extra: &[String]) -> String {
     let mut scopes: Vec<String> = Vec::new();
     for s in cfg.scopes.iter().chain(extra.iter()) {
@@ -187,6 +219,18 @@ fn scope_value(cfg: &GitHubConfig, extra: &[String]) -> String {
         }
     }
     scopes.join(" ")
+}
+
+/// The scopes [`scope_value`] joins, borrowed: the configured ones plus `extra`, order preserved,
+/// de-duplicated, an `extra` that is not a scope-token dropped.
+fn scopes_of<'a>(cfg: &'a GitHubConfig, extra: &'a [String]) -> Vec<&'a str> {
+    let mut scopes: Vec<&str> = Vec::with_capacity(cfg.scopes.len() + extra.len());
+    for s in cfg.scopes.iter().chain(extra.iter()) {
+        if is_scope_token(s) && !scopes.contains(&s.as_str()) {
+            scopes.push(s);
+        }
+    }
+    scopes
 }
 
 /// Build the GitHub **authorization-code** authorize URL: `response_type=code`, `client_id`,
@@ -198,6 +242,60 @@ fn scope_value(cfg: &GitHubConfig, extra: &[String]) -> String {
 /// kernel minted is always sent. A GitHub OAuth App that has not opted into PKCE simply ignores it, and the
 /// paired `code_verifier` still rides the token exchange harmlessly. See the crate README's PKCE note.
 pub(crate) fn build_github_authorize_url(
+    cfg: &GitHubConfig,
+    redirect_uri: &str,
+    state: &str,
+    code_challenge: &str,
+    extra_scopes: &[String],
+) -> String {
+    const AUTHORIZE: &str = "/login/oauth/authorize?response_type=code&client_id=";
+    const REDIRECT: &str = "&redirect_uri=";
+    const SCOPE: &str = "&scope=";
+    const SPACE: &str = "%20";
+    const STATE: &str = "&state=";
+    const CHALLENGE: &str = "&code_challenge=";
+    const METHOD: &str = "&code_challenge_method=S256";
+    let base = cfg.authorize_base.trim_end_matches('/');
+    let scopes = scopes_of(cfg, extra_scopes);
+    // The one allocation, sized exactly: the scopes join with a percent-encoded space.
+    let len = base.len()
+        + AUTHORIZE.len()
+        + pct_len(&cfg.client_id)
+        + REDIRECT.len()
+        + pct_len(redirect_uri)
+        + SCOPE.len()
+        + scopes.iter().map(|s| pct_len(s)).sum::<usize>()
+        + SPACE.len() * scopes.len().saturating_sub(1)
+        + STATE.len()
+        + pct_len(state)
+        + CHALLENGE.len()
+        + pct_len(code_challenge)
+        + METHOD.len();
+    let mut url = String::with_capacity(len);
+    url.push_str(base);
+    url.push_str(AUTHORIZE);
+    push_pct(&mut url, &cfg.client_id);
+    url.push_str(REDIRECT);
+    push_pct(&mut url, redirect_uri);
+    url.push_str(SCOPE);
+    for (i, scope) in scopes.iter().enumerate() {
+        if i > 0 {
+            url.push_str(SPACE);
+        }
+        push_pct(&mut url, scope);
+    }
+    url.push_str(STATE);
+    push_pct(&mut url, state);
+    url.push_str(CHALLENGE);
+    push_pct(&mut url, code_challenge);
+    url.push_str(METHOD);
+    url
+}
+
+/// [`build_github_authorize_url`] as it was built (`format!` over [`pct`] and [`scope_value`]):
+/// the oracle its bytes are pinned to.
+#[cfg(test)]
+pub(crate) fn authorize_url_by_format(
     cfg: &GitHubConfig,
     redirect_uri: &str,
     state: &str,
@@ -495,17 +593,35 @@ fn plain_login(login: &str) -> bool {
 /// text an admin compares by eye) or a line/paragraph separator is not taken (the login is shown
 /// instead); a longer one than [`MAX_NAME_CHARS`] is cut.
 pub(crate) fn parse_user(body: &str) -> Option<GhUser> {
-    let v: Value = serde_json::from_str(body.trim()).ok()?;
-    let login = v
-        .get("login")
-        .and_then(Value::as_str)
-        .filter(|s| plain_login(s))?
-        .to_string();
+    let body = body.trim();
+    match reply_probe::user(body) {
+        Ok(members) => {
+            let m = members?;
+            gh_user(
+                m.login.as_ref().and_then(reply_probe::Scalar::as_str),
+                m.id.as_ref().and_then(reply_probe::Scalar::as_u64),
+                m.name.as_ref().and_then(reply_probe::Scalar::as_str),
+            )
+        }
+        Err(reply_probe::Unsure) => parse_user_value(body),
+    }
+}
 
-    let id = v.get("id").and_then(Value::as_u64).filter(|id| *id != 0)?;
-    let name = v
-        .get("name")
-        .and_then(Value::as_str)
+/// [`parse_user`] over the body decoded as a `Value`: the decoder of a body the probe leaves to it.
+fn parse_user_value(body: &str) -> Option<GhUser> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    gh_user(
+        v.get("login").and_then(Value::as_str),
+        v.get("id").and_then(Value::as_u64),
+        v.get("name").and_then(Value::as_str),
+    )
+}
+
+/// The [`GhUser`] of a `/user` reply's `login`, `id` and `name` members (see [`parse_user`]).
+fn gh_user(login: Option<&str>, id: Option<u64>, name: Option<&str>) -> Option<GhUser> {
+    let login = login.filter(|s| plain_login(s))?.to_string();
+    let id = id.filter(|id| *id != 0)?;
+    let name = name
         .filter(|s| {
             !s.is_empty()
                 && !s.chars().any(|c| {
@@ -579,20 +695,61 @@ impl IdentityDomain {
 
     /// The immutable account subject, also emitted as its explicit user grant identity.
     pub fn user(&self, id: u64) -> String {
-        format!("github-v2:{}:user:{id}", self.0)
+        self.identity(":user:", id)
     }
 
     /// The immutable organization grant identity.
     pub fn org(&self, id: u64) -> String {
-        format!("github-v2:{}:org:{id}", self.0)
+        self.identity(":org:", id)
     }
+
+    /// `github-v2:<domain><kind><id>`, in one allocation (a `format!` estimate regrows it).
+    fn identity(&self, kind: &str, id: u64) -> String {
+        use std::fmt::Write as _;
+        const PREFIX: &str = "github-v2:";
+        let mut s = String::with_capacity(PREFIX.len() + self.0.len() + kind.len() + digits(id));
+        s.push_str(PREFIX);
+        s.push_str(&self.0);
+        s.push_str(kind);
+        // Writing a u64 into a String with room for it cannot fail or regrow.
+        let _ = write!(s, "{id}");
+        s
+    }
+}
+
+/// The decimal digits of `n`.
+fn digits(n: u64) -> usize {
+    n.checked_ilog10().map_or(1, |d| d as usize + 1)
 }
 
 /// Parse one bounded organization page into immutable positive numeric IDs.
 /// The login is checked as profile metadata but never emitted as an authorization role.
 /// Any malformed entry refuses the whole page; a valid empty page has no org grants.
+#[cfg(test)]
 pub(crate) fn parse_org_groups(body: &str) -> Option<Vec<u64>> {
-    let v: Value = serde_json::from_str(body.trim()).ok()?;
+    let mut groups = Vec::new();
+    parse_org_groups_into(body, &mut groups)?;
+    Some(groups)
+}
+
+/// [`parse_org_groups`], the page's ids appended to `groups` (left as it was when the page is
+/// refused).
+pub(crate) fn parse_org_groups_into(body: &str, groups: &mut Vec<u64>) -> Option<()> {
+    let body = body.trim();
+    match reply_probe::org_ids(body, ORGS_PER_PAGE, plain_login, groups) {
+        Ok(page) => page,
+        Err(reply_probe::Unsure) => {
+            let page = org_groups_value(body)?;
+            groups.extend(page);
+            Some(())
+        }
+    }
+}
+
+/// [`parse_org_groups`] over the page decoded as a `Value`: the decoder of a page the probe leaves
+/// to it.
+fn org_groups_value(body: &str) -> Option<Vec<u64>> {
+    let v: Value = serde_json::from_str(body).ok()?;
     let orgs = v.as_array().filter(|orgs| orgs.len() <= ORGS_PER_PAGE)?;
     let mut groups = Vec::with_capacity(orgs.len());
     for org in orgs {

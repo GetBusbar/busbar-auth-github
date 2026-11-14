@@ -619,6 +619,33 @@ fn a_finished_flow_answers_again_without_new_exchanges() {
     assert_eq!(s.issued.len(), issued);
 }
 
+/// The door's drive hands the answer over (the door drops the flow): the same answer as `drive`,
+/// over the same hops, pending included; a re-call still makes no exchange and answers no identity.
+#[test]
+fn drive_once_answers_as_drive_and_never_re_runs_the_hops() {
+    let l = login();
+    for pend_first in [false, true] {
+        let mut a = Script::happy();
+        let mut b = Script::happy();
+        a.pend_first = pend_first;
+        b.pend_first = pend_first;
+        let (mut fa, mut fb) = (flow(&l), flow(&l));
+        loop {
+            let (x, y) = (l.drive(&mut fa, &mut a), l.drive_once(&mut fb, &mut b));
+            assert_eq!(x, y);
+            if x != LoginStep::Pending {
+                assert!(matches!(y, LoginStep::Identity(_)), "{y:?}");
+                break;
+            }
+        }
+        assert_eq!(a.issued, b.issued);
+        let issued = b.issued.len();
+        assert_eq!(l.drive_once(&mut fb, &mut b), OUTAGE);
+        assert_eq!(l.drive(&mut fb, &mut b), OUTAGE);
+        assert_eq!(b.issued.len(), issued);
+    }
+}
+
 /// 1.5.5's allowlist is the hosts the OPERATOR wrote: with the bases left at their defaults, 1.5.5
 #[test]
 fn defaulted_bases_are_refused_at_open_explained() {

@@ -543,3 +543,74 @@ fn parse_access_token_guarded_json_preserves_escapes_and_rejects_ambiguous_field
         assert!(parse_access_token(body).is_none());
     }
 }
+
+#[test]
+fn the_authorize_url_is_byte_for_byte_the_format_built_one_in_one_allocation() {
+    let mut odd = cfg();
+    odd.authorize_base = "https://ghes.example/sub///".to_string();
+    odd.client_id = "Iv1.a b&c=d/é~".to_string();
+    odd.scopes = vec![
+        "read:org".to_string(),
+        "user".to_string(),
+        "read:org".to_string(),
+    ];
+    let mut none = cfg();
+    none.scopes = Vec::new();
+    let extras: [&[&str]; 5] = [
+        &[],
+        &["repo"],
+        &["read:org", "gist", "gist"],
+        &["bad scope", "\"q\"", "", "ok\\no", "x"],
+        &["a\u{7f}", "~!#$&'()*+,;=[]"],
+    ];
+    for c in [cfg(), odd, none] {
+        for extra in extras {
+            let extra: Vec<String> = extra.iter().map(|s| s.to_string()).collect();
+            for (redirect, state, challenge) in [
+                ("https://busbar.example/auth/token", "state-xyz", "chal_-.~"),
+                ("", "", ""),
+                (
+                    "https://b.example/cb?x=1&y=2#f",
+                    "s t#&x=1\u{0}\n",
+                    "c+h/=%",
+                ),
+                ("ünïcödé", "😀", "\\"),
+            ] {
+                let url = build_github_authorize_url(&c, redirect, state, challenge, &extra);
+                assert_eq!(
+                    url,
+                    authorize_url_by_format(&c, redirect, state, challenge, &extra)
+                );
+                assert_eq!(url.capacity(), url.len(), "{url}");
+            }
+        }
+    }
+}
+
+#[test]
+fn identities_are_byte_for_byte_the_format_built_ones_in_one_allocation() {
+    for base in ["https://api.github.com", "https://ghes.example/api/v3/"] {
+        let d = IdentityDomain::from_api_base(base).expect("a domain");
+        for id in [
+            0,
+            1,
+            9,
+            10,
+            99,
+            100,
+            583_231,
+            u64::from(u32::MAX),
+            10u64.pow(19) - 1,
+            10u64.pow(19),
+            u64::MAX,
+        ] {
+            for (got, want) in [
+                (d.user(id), format!("github-v2:{}:user:{id}", d.0)),
+                (d.org(id), format!("github-v2:{}:org:{id}", d.0)),
+            ] {
+                assert_eq!(got, want);
+                assert_eq!(got.capacity(), got.len(), "{got}");
+            }
+        }
+    }
+}

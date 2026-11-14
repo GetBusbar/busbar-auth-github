@@ -38,14 +38,15 @@ use crate::guard::{
 };
 use crate::{
     build_github_authorize_url, build_orgs_get, build_orgs_page_get, build_principal,
-    build_token_exchange, build_userinfo_get, parse_access_token, parse_org_groups, parse_user,
-    read_link, GhUser, GitHubConfig, IdentityDomain,
+    build_token_exchange, build_userinfo_get, parse_access_token, parse_org_groups_into,
+    parse_user, read_link, GhUser, GitHubConfig, IdentityDomain,
 };
 use busbar_contract::abi::sdk::cred::{self, Cred, FormBody, SettingsError};
 use busbar_contract::abi::sdk::exchange::{Exchange as Wire, Request};
 use busbar_contract::auth::{LoginHop, Principal};
 use busbar_contract::net::scheme_is;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use zeroize::{Zeroize, Zeroizing};
@@ -111,17 +112,18 @@ impl fmt::Debug for HopRequest {
     }
 }
 
-/// `url` as the need's target (scheme and authority) and the request target (path and query).
-pub(crate) fn split(url: &str) -> Option<(&str, String)> {
+/// `url` as the need's target (scheme and authority) and the request target (path and query),
+/// borrowed from `url` unless it has to gain its leading `/`.
+pub(crate) fn split(url: &str) -> Option<(&str, Cow<'_, str>)> {
     let host_at = url.find("://")? + 3;
     let path_at = url[host_at..]
         .find(['/', '?'])
         .map_or(url.len(), |i| host_at + i);
     let (origin, path) = url.split_at(path_at);
     let path = match path.as_bytes().first() {
-        None => "/".to_string(),
-        Some(b'?') => format!("/{path}"),
-        Some(_) => path.to_string(),
+        None => Cow::Borrowed("/"),
+        Some(b'?') => Cow::Owned(format!("/{path}")),
+        Some(_) => Cow::Borrowed(path),
     };
     Some((origin, path))
 }
@@ -162,7 +164,7 @@ impl HopRequest {
             .collect();
         let request = Request {
             method: self.method.clone().into_bytes(),
-            target: target.into_bytes(),
+            target: target.into_owned().into_bytes(),
             fields: self
                 .fields
                 .iter()
@@ -224,11 +226,14 @@ impl ReplyFields {
                 }
                 continue;
             }
-            let slot = match name.to_ascii_lowercase().as_slice() {
-                b"retry-after" => &mut kept.retry_after,
-                b"x-ratelimit-remaining" => &mut kept.ratelimit_remaining,
-                b"x-ratelimit-reset" => &mut kept.ratelimit_reset,
-                _ => continue,
+            let slot = if name.eq_ignore_ascii_case(b"retry-after") {
+                &mut kept.retry_after
+            } else if name.eq_ignore_ascii_case(b"x-ratelimit-remaining") {
+                &mut kept.ratelimit_remaining
+            } else if name.eq_ignore_ascii_case(b"x-ratelimit-reset") {
+                &mut kept.ratelimit_reset
+            } else {
+                continue;
             };
             if slot.is_none() {
                 *slot = std::str::from_utf8(value)
@@ -507,11 +512,25 @@ impl GithubLogin {
         }
     }
 
-    /// Run `flow` as far as it goes without waiting: the hop loop, over `ex`.
+    /// Run `flow` as far as it goes without waiting: the hop loop, over `ex`. A finished flow
+    /// keeps its answer: a re-call answers it again, never re-running the hops.
+    #[cfg_attr(not(test), allow(dead_code))] // The door drives with `drive_once`.
     pub fn drive(&self, flow: &mut LoginFlow, ex: &mut dyn Exchange) -> LoginStep {
+        self.run(flow, ex, Keep::Answer)
+    }
+
+    /// [`Self::drive`] for a caller that drops `flow` once it is not pending (the door): the
+    /// answer is handed over, not copied, and the flow keeps only an outage in its place, so a
+    /// re-call still never re-runs the hops (an authorization code redeems once).
+    pub fn drive_once(&self, flow: &mut LoginFlow, ex: &mut dyn Exchange) -> LoginStep {
+        self.run(flow, ex, Keep::Outage)
+    }
+
+    fn run(&self, flow: &mut LoginFlow, ex: &mut dyn Exchange, keep: Keep) -> LoginStep {
         if let Some(done) = &flow.done {
             return done.clone();
         }
+        let finish = |flow: &mut LoginFlow, step: LoginStep| finish(flow, step, keep);
         loop {
             let request = match flow.inflight.take() {
                 Some(parked) => parked,
@@ -644,8 +663,10 @@ impl GithubLogin {
                 Turn::Exchange(build_orgs_get(&self.cfg))
             }
             Hop::Orgs => {
-                let state = std::mem::take(&mut flow.state);
-                let (Some(user), Some(groups)) = (state.user, parse_org_groups(body)) else {
+                let mut state = std::mem::take(&mut flow.state);
+                let mut orgs = std::mem::take(&mut state.orgs);
+                let (Some(user), Some(())) = (state.user, parse_org_groups_into(body, &mut orgs))
+                else {
                     tracing::warn!(
                         module = "github",
                         hop = hop.path(),
@@ -653,8 +674,6 @@ impl GithubLogin {
                     );
                     return Turn::Outage { retry_after: None };
                 };
-                let mut orgs = state.orgs;
-                orgs.extend(groups);
                 let pages = state.pages + 1;
 
                 let next = match fields.link.as_deref().map(read_link) {
@@ -745,7 +764,8 @@ impl GithubLogin {
             }
         };
 
-        let mut fields = Vec::new();
+        // Room for `content-type`, the hop's own and the default `accept`: no regrowth.
+        let mut fields = Vec::with_capacity(hop.headers.len() + 2);
         if !hop.form.is_empty() || sealed {
             fields.push((
                 "content-type".to_string(),
@@ -1113,11 +1133,24 @@ fn token_refusal(body: &str) -> Turn {
     Turn::Outage { retry_after: None }
 }
 
-fn finish(flow: &mut LoginFlow, step: LoginStep) -> LoginStep {
+/// What a finished flow keeps for a re-call.
+#[derive(Clone, Copy)]
+enum Keep {
+    /// The answer itself.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Answer,
+    /// An outage (its caller drops the flow).
+    Outage,
+}
+
+fn finish(flow: &mut LoginFlow, step: LoginStep, keep: Keep) -> LoginStep {
     flow.inflight = None;
     flow.state = FlowState::default();
     flow.req = Callback::default();
-    flow.done = Some(step.clone());
+    flow.done = Some(match keep {
+        Keep::Answer => step.clone(),
+        Keep::Outage => LoginStep::Outage { retry_after: None },
+    });
     step
 }
 
