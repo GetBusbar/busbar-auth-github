@@ -49,7 +49,7 @@ fn build_github_authorize_url_has_state_scope_no_secret() {
         "https://busbar.example/auth/token",
         "state-xyz",
         "challenge-abc",
-        &[],
+        std::iter::empty::<&str>(),
     );
     assert!(
         url.starts_with("https://github.com/login/oauth/authorize?"),
@@ -175,7 +175,13 @@ fn ghes_base_urls_config() {
         ca_cert_pem: None,
     };
 
-    let url = build_github_authorize_url(&c, "https://busbar/auth/token", "s", "ch", &[]);
+    let url = build_github_authorize_url(
+        &c,
+        "https://busbar/auth/token",
+        "s",
+        "ch",
+        std::iter::empty::<&str>(),
+    );
     assert!(
         url.starts_with("https://ghe.corp.example/login/oauth/authorize?"),
         "{url}"
@@ -493,7 +499,13 @@ fn immutable_ids_require_positive_u64_without_name_fallback() {
 fn the_authorize_url_encodes_the_client_id_state_and_challenge() {
     let mut c = cfg();
     c.client_id = "Iv1.a&scope=admin:org".to_string();
-    let url = build_github_authorize_url(&c, "https://busbar.example/cb", "s t#&x=1", "c+h/=", &[]);
+    let url = build_github_authorize_url(
+        &c,
+        "https://busbar.example/cb",
+        "s t#&x=1",
+        "c+h/=",
+        std::iter::empty::<&str>(),
+    );
     let query = url.split_once('?').expect("a query").1;
     let params: Vec<&str> = query.split('&').collect();
     assert_eq!(

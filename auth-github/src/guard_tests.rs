@@ -4,6 +4,7 @@
 //! The hop guard keeps 1.5.5's answers (vectors from busbar v1.5.5's own guard tests).
 
 use super::*;
+use crate::settings::collect_allowed_hosts;
 use serde_json::json;
 
 fn allowed(hosts: &[&str]) -> HashSet<String> {
@@ -76,7 +77,7 @@ fn a_metadata_host_is_refused_even_when_allow_listed() {
 #[test]
 fn headers_are_sanitised_as_1_5_5_did() {
     assert_eq!(
-        sanitize_hop_header("User-Agent", "busbar"),
+        sanitize_hop_header("User-Agent".to_string(), "busbar".to_string()),
         Ok(("user-agent".to_string(), "busbar".to_string()))
     );
     for (n, v) in [
@@ -89,10 +90,13 @@ fn headers_are_sanitised_as_1_5_5_did() {
         ("", "v"),
         ("X", "del\u{7f}"),
     ] {
-        assert!(sanitize_hop_header(n, v).is_err(), "{n:?}: {v:?}");
+        assert!(
+            sanitize_hop_header(n.to_string(), v.to_string()).is_err(),
+            "{n:?}: {v:?}"
+        );
     }
 
-    assert!(sanitize_hop_header("X", "a\tb é").is_ok());
+    assert!(sanitize_hop_header("X".to_string(), "a\tb é".to_string()).is_ok());
 }
 
 #[test]
@@ -146,7 +150,10 @@ mod logging {
             let value = format!("secret-canary{}", char::from(byte));
             let cap = GithubDiagnostics::default();
             tracing::subscriber::with_default(cap.subscriber(), || {
-                assert_eq!(sanitize_hop_header("x-sensitive", &value), Err(Refused));
+                assert_eq!(
+                    sanitize_hop_header("x-sensitive".to_string(), value.clone()),
+                    Err(Refused)
+                );
             });
             assert!(cap.contains("x-sensitive") && cap.contains("control byte"));
             assert!(!cap.contains("secret-canary"));
@@ -188,7 +195,10 @@ mod logging {
         let cap = GithubDiagnostics::default();
         tracing::subscriber::with_default(cap.subscriber(), || {
             assert_eq!(
-                sanitize_hop_header("x-api-key", "Bearer gho_bearer_value\nInjected: 1"),
+                sanitize_hop_header(
+                    "x-api-key".to_string(),
+                    "Bearer gho_bearer_value\nInjected: 1".to_string()
+                ),
                 Err(Refused)
             );
         });
