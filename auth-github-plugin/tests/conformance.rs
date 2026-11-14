@@ -877,7 +877,7 @@ fn github_needs_match_its_declares_file_and_keep_the_fields_the_login_reads() {
         .iter()
         .map(|n| n.transport.as_str())
         .collect();
-    schemes.sort_unstable();
+    schemes.sort();
     schemes.dedup();
     assert_eq!(
         schemes,
