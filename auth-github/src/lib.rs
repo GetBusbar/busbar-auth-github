@@ -442,7 +442,7 @@ fn form_decode(s: &str) -> Zeroizing<Vec<u8>> {
     while i < bytes.len() {
         match bytes[i] {
             b'+' => {
-                out.push(b' ');
+                busbar_contract::secure::append(&mut out, &[b' ']);
                 i += 1;
             }
             b'%' if i + 2 < bytes.len() => {
@@ -450,17 +450,17 @@ fn form_decode(s: &str) -> Zeroizing<Vec<u8>> {
                 let lo = (bytes[i + 2] as char).to_digit(16);
                 match (hi, lo) {
                     (Some(h), Some(l)) => {
-                        out.push((h * 16 + l) as u8);
+                        busbar_contract::secure::append(&mut out, &[(h * 16 + l) as u8]);
                         i += 3;
                     }
                     _ => {
-                        out.push(bytes[i]);
+                        busbar_contract::secure::append(&mut out, &[bytes[i]]);
                         i += 1;
                     }
                 }
             }
             b => {
-                out.push(b);
+                busbar_contract::secure::append(&mut out, &[b]);
                 i += 1;
             }
         }
