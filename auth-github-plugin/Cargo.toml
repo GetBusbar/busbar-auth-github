@@ -24,6 +24,9 @@ busbar-auth-github = { path = "../auth-github" }
 # runs R131 over this repository. The `test-seal` row below is the contract's own caller binding
 # (`services::test_caller_binding`, which `Host::new` takes), which the facade does not re-export.
 busbar-plugin-test = { workspace = true }
+# UNPORTED tests (tests/conformance.rs, tests/former_names.rs, tests/support/remaining.rs) still need the
+# loader until the safe-host rows they wait for land; R131 stays red on them (TST-4: not deleted).
+busbar-plugin-loader = { workspace = true, features = ["test-support"] }
 busbar-contract = { workspace = true, features = ["test-seal"] }
 base64 = { workspace = true }
 reqwest = { workspace = true, features = ["json", "blocking"] }

@@ -246,6 +246,7 @@ dependencies = [
  "base64 0.22.1",
  "busbar-auth-github",
  "busbar-contract",
+ "busbar-plugin-loader",
  "busbar-plugin-test",
  "reqwest",
  "serde_json",
