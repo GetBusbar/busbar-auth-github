@@ -13,29 +13,21 @@ fn wiremock_url() -> Option<String> {
     }
 }
 
-/// Build the actual admitted sources. Native CI runs this same owner preparation hook before
-/// nextest; the cached invocation here still asks Cargo to verify source freshness before reuse.
+/// The actual busbar binaries: core's published `busbar` at `.busbar-ref` (`BUSBAR_BIN`) and its
+/// `busbar-plugin-pack` (`BUSBAR_PLUGIN_PACK_BIN`), both exported by plugin CI. Either unset is a
+/// FAILURE, never a skip.
 fn build_real_binaries() -> (std::path::PathBuf, std::path::PathBuf) {
-    let target = std::path::PathBuf::from(
-        std::env::var_os("CARGO_TARGET_DIR")
-            .expect("CARGO_TARGET_DIR must name the assigned native target directory"),
-    );
-    let prepare = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .join("testing/native/prepare.sh");
-    let status = std::process::Command::new("bash")
-        .arg(prepare)
-        .status()
-        .expect("run the owner preparation hook for the actual busbar binaries");
-    assert!(
-        status.success(),
-        "building the actual busbar binaries failed"
-    );
-    (
-        target.join("debug/busbar"),
-        target.join("debug/busbar-plugin-pack"),
-    )
+    let named = |var: &str| {
+        let path = std::path::PathBuf::from(std::env::var_os(var).unwrap_or_else(|| {
+            panic!("{var} is unset: plugin CI exports the actual busbar binaries at .busbar-ref")
+        }));
+        assert!(
+            path.is_absolute() && path.is_file(),
+            "{var} must name an existing absolute binary"
+        );
+        path
+    };
+    (named("BUSBAR_BIN"), named("BUSBAR_PLUGIN_PACK_BIN"))
 }
 
 #[path = "support/github_image.rs"]
