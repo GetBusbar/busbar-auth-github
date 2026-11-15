@@ -13,8 +13,10 @@ pub(super) fn cdylib() -> PathBuf {
     let path = std::env::var_os("BUSBAR_PLUGIN_CDYLIB")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            profile.join(busbar_plugin_loader::plugin_library_filename(
-                "busbar_auth_github_plugin",
+            profile.join(format!(
+                "{}busbar_auth_github_plugin{}",
+                std::env::consts::DLL_PREFIX,
+                std::env::consts::DLL_SUFFIX
             ))
         });
     assert!(

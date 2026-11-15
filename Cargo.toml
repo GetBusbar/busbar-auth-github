@@ -24,6 +24,11 @@ members = [
     "auth-github-plugin",
 ]
 
+# Cargo features that exist only for tests (a name starting `test`, or one forwarding to contract
+# test-support/abi-scan/test-seal or loader/facade features). This workspace declares none.
+[workspace.metadata.busbar]
+test-only-features = []
+
 [workspace.package]
 edition = "2021"
 rust-version = "1.98"
@@ -54,9 +59,7 @@ large_futures = "deny"
 [workspace.dependencies]
 foldhash = "0.2"
 busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "4c826bf2343d632a06085da43ad9ad81b8f9d499" }
-busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "4c826bf2343d632a06085da43ad9ad81b8f9d499" }
 busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar", rev = "4c826bf2343d632a06085da43ad9ad81b8f9d499" }
-"busbar-core-connector" = { "features" = ["test-support"], "git" = "https://github.com/GetBusbar/busbar", "rev" = "1ef1d27e6a0f3c835d6792db8a2cd17edc5e13d4" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"

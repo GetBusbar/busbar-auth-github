@@ -19,17 +19,16 @@ busbar-contract = { workspace = true }
 busbar-auth-github = { path = "../auth-github" }
 
 [dev-dependencies]
-# Dev-only: the linked + dropped-in conformance test (tests/conformance.rs) signs, packs, scans and
-# opens the built cdylib over the REAL loader, and the live plugin-side e2e (tests/e2e.rs) locates it
-# with the loader's filename helper. Same pinned rev as busbar-contract, so one busbar source resolves.
-busbar-plugin-loader = { workspace = true , features = ["test-support"] }
+# The safe test host (SDK-SAFE-TEST-HOST) is the one busbar test dependency: the linked + dropped-in
+# conformance test (tests/conformance.rs) loads and drives the door through it, and tests/abi_scan.rs
+# runs R131 over this repository. The `test-seal` row below is the contract's own caller binding
+# (`services::test_caller_binding`, which `Host::new` takes), which the facade does not re-export.
+busbar-plugin-test = { workspace = true }
+busbar-contract = { workspace = true, features = ["test-seal"] }
 base64 = { workspace = true }
 reqwest = { workspace = true, features = ["json", "blocking"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 
-busbar-contract = { workspace = true, features = ["test-seal"] }
-# The safe test host (SDK-SAFE-TEST-HOST): the one busbar test dependency this package names.
-busbar-plugin-test = { workspace = true }
 [lints]
 workspace = true
