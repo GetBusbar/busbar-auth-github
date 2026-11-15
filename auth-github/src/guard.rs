@@ -8,7 +8,9 @@
 //! definition. The operator's `security.{allow,blocked}_metadata_hosts` / `allow_all_metadata` do not
 //! reach the hop vetting, so only the hardcoded denylist is here.
 
-use busbar_contract::net::{extract_normalized_host, host_is_cloud_metadata, scheme_is};
+use busbar_contract::net::{
+    extract_normalized_host, host_is_cloud_metadata, host_is_private_or_loopback, scheme_is,
+};
 use foldhash::HashSet;
 
 /// A hop the guard refuses: no request is built, and nothing (the secret least of all) is sent.
@@ -19,19 +21,10 @@ pub struct Refused;
 const FORBIDDEN_HOP_HEADERS: [&str; 3] = ["host", "content-length", "transfer-encoding"];
 
 /// Whether `url` (whose normalized host is `host`) may carry a credential: `https`, or plain `http`
-/// to a loopback host only (busbar never sends credentials in clear to any other host, private
-/// ones included). [`vet_hop_url`] refuses every hop that fails it, and
+/// to a loopback or private host only. [`vet_hop_url`] refuses every hop that fails it, and
 /// [`crate::login::GithubLogin::open`] refuses a hop base that fails it, so no such config loads.
 pub(crate) fn secure_or_private(url: &str, host: &str) -> bool {
-    scheme_is(url, "https") || (host_is_loopback(host) && scheme_is(url, "http"))
-}
-
-/// Whether `host` (normalized) is loopback by its spelling.
-fn host_is_loopback(host: &str) -> bool {
-    let h = host.trim_start_matches('[').trim_end_matches(']');
-    h.eq_ignore_ascii_case("localhost")
-        || h.parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
+    scheme_is(url, "https") || (host_is_private_or_loopback(host) && scheme_is(url, "http"))
 }
 
 /// Whether the allowlist (lowercase hosts) names `host`, case-insensitively: a host with no ASCII
@@ -64,7 +57,7 @@ pub fn vet_hop_url(url: &str, allowed: &HashSet<String>) -> Result<(), Refused> 
         return Err(Refused);
     }
     if !secure_or_private(url, &host) {
-        tracing::warn!(module = "github", host = ?host, "github login: hop refused, plaintext http to a host that is not loopback");
+        tracing::warn!(module = "github", host = ?host, "github login: hop refused, plaintext http to a public host");
         return Err(Refused);
     }
     if host_is_cloud_metadata(&host) {

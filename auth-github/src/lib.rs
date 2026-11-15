@@ -156,9 +156,10 @@ pub(crate) struct GitHubConfig {
     /// `false` establishes identity from `/user` alone (no groups) and saves a hop.
     #[serde(default = "default_true")]
     pub fetch_orgs: bool,
-    /// RETIRED: a GHES instance behind an internal CA is trusted through busbar's trust store
-    /// (`advanced.tls.destinations: [{match: <ghes host>, trust_anchors: [...]}]`). A value here is
-    /// refused at validate/open (BUSBAR-3415); `busbar --migrate-config` moves it.
+    /// An ADDITIONAL trusted root CA certificate (PEM) for a GHES instance behind an internal CA,
+    /// layered on top of the public roots, never a replacement. The host's connector does the TLS:
+    /// the hops go out on the need whose `trust_from` is this setting. A value with no PEM
+    /// certificate in it, or a blank one, is refused at validate/open, named.
     #[serde(default)]
     pub ca_cert_pem: Option<String>,
 }

@@ -66,9 +66,8 @@ settings (1.5.5 parity): `validate`/`open` refuse settings that leave `token_bas
 its default (`settings.token_base: must be written out: the hop allowlist is built only from URLs in
 the settings`). `authorize_base` is a browser redirect, not a hop, and may stay at its default. An
 empty `client_id`, a base that is not an http(s) URL with a host, and a `token_base` or `api_base`
-on plain `http` to a host that is not loopback (`settings.api_base: BUSBAR-3146: plain http to a
-host that is not loopback would send credentials in clear, which busbar never does: use https`; the
-hop guard would refuse every hop to it) are
+on plain `http` to a host that is not loopback or private (`settings.api_base: plain http to a host
+that is not loopback or private: use https`; the hop guard would refuse every hop to it) are
 refused too. The `client_secret` is **never** in this config — it is
 `browser_login.client_secret`, which the kernel delivers to the plugin.
 
@@ -91,7 +90,7 @@ refused too. The `client_secret` is **never** in this config — it is
 | `authorize_base` | `https://github.com` | GHES: `https://<host>` |
 | `token_base` | *(required)* | `https://github.com`; GHES: `https://<host>` |
 | `fetch_orgs` | `true` | `false` = login-only, no org groups, one fewer hop. `true` needs a scope that reads orgs (`read:org`, `write:org`, `admin:org` or `user`), else `validate`/`open` refuse it |
-| `ca_cert_pem` | *(none)* | RETIRED, refused (BUSBAR-3415): list a GHES CA under busbar's `advanced.tls.destinations` (see below) |
+| `ca_cert_pem` | *(none)* | An extra trusted root (PEM) for a GHES behind an internal CA (see below) |
 
 The config is `deny_unknown_fields` (a typo fails loudly at boot). Every refusal is the contract's
 instance-relative line, `settings.<path>: <reason>` (`settings: <reason>` for the document), and
@@ -172,11 +171,12 @@ The `busbar-auth-github` crate (`auth-github/`) is the reusable logic (staticall
   out on a secured connection when their base is `https`. A received token body is wiped as soon
   as its step consumes it, before the next hop; the code, verifier and every hop answer are also
   wiped when they go, and nothing formats them.
-- **A GHES behind an internal CA.** The plugin carries no CA of its own: busbar's trust store
-  verifies every hop. List the CA under `advanced.tls.destinations` (`match: <the GHES host>`,
-  `trust_anchors: [...]`); `busbar --migrate-config` moves a 1.5.x `ca_cert_pem` there, and a
-  `ca_cert_pem` written now is refused (`settings.ca_cert_pem: BUSBAR-3415: retired: ...`).
-  Certificate validation is never disabled.
+- **`ca_cert_pem`.** The Statement declares two outbound `http` needs: one trusting
+  `settings.ca_cert_pem` beside the public roots, one the public roots only. A config that names a
+  `ca_cert_pem` goes out on the first, any other on the second; the host's connector does the TLS,
+  and certificate validation is only widened, never disabled. A value with no PEM certificate in it
+  is refused (`settings.ca_cert_pem: not a PEM certificate (no -----BEGIN CERTIFICATE----- line)`),
+  and so is one written blank (`settings.ca_cert_pem: blank: omit it, or give a PEM certificate`).
 - **Multi-hop flow state.** The access token is seen once (the token response) but is needed to
   authenticate both GETs, and the `/user` identity is needed at the `/user/orgs` step. Each flow
   (`LoginFlow`) owns this state, so concurrent logins never share a slot; a finished flow holds

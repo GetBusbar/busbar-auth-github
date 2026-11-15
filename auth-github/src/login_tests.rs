@@ -660,9 +660,8 @@ fn defaulted_bases_are_refused_at_open_explained() {
 }
 
 /// A hop base on plain http to a public host could never sign anyone in (the hop guard refuses
-/// every hop to it), so it is refused at `open`, named, before any secret can leave; only a
-/// loopback host may take plain http (credentials never cross in clear to any other host), and
-/// `authorize_base` (a browser redirect) is not judged.
+/// every hop to it), so it is refused at `open`, named, before any secret can leave; a loopback or
+/// private host may take plain http, and `authorize_base` (a browser redirect) is not judged.
 #[test]
 fn a_plaintext_public_hop_base_is_refused_at_open_by_name() {
     for (key, from, public) in [
@@ -685,7 +684,7 @@ fn a_plaintext_public_hop_base_is_refused_at_open_by_name() {
         );
         let refused = GithubLogin::open(&settings, Some(SECRET)).unwrap_err();
         assert!(
-            refused == format!("settings.{key}: BUSBAR-3146: plain http to a host that is not loopback would send credentials in clear, which busbar never does: use https")
+            refused == format!("settings.{key}: plain http to a host that is not loopback or private: use https")
                 || refused == format!("settings.{key}: not an http(s) URL with a host"),
             "{public}: {refused}"
         );
@@ -697,18 +696,13 @@ fn a_plaintext_public_hop_base_is_refused_at_open_by_name() {
     );
     assert_eq!(
         GithubLogin::open(&settings, Some(SECRET)).unwrap_err(),
-        "settings.token_base: BUSBAR-3146: plain http to a host that is not loopback would send credentials in clear, which busbar never does: use https"
+        "settings.token_base: plain http to a host that is not loopback or private: use https"
     );
-    let private = SETTINGS.replace(
-        "\"token_base\": \"https://github.com\"",
-        "\"token_base\": \"http://10.0.0.7\"",
-    );
-    assert_eq!(
-        GithubLogin::open(&private, Some(SECRET)).unwrap_err(),
-        format!("settings.token_base: {}", "BUSBAR-3146: plain http to a host that is not loopback would send credentials in clear, which busbar never does: use https"),
-        "a private host no longer takes the client secret in clear"
-    );
-    for private in ["http://127.0.0.1:8080", "http://localhost:8080"] {
+    for private in [
+        "http://127.0.0.1:8080",
+        "http://10.0.0.7",
+        "http://ghe.localhost",
+    ] {
         let settings = format!(
             r#"{{"client_id":"Iv1.client","token_base":"{private}","api_base":"{private}","authorize_base":"http://github.com"}}"#
         );

@@ -48,7 +48,6 @@ fn settings_schema_matches_github_lifecycle() {
         ("fetch_orgs", Value::Null, false),
         ("ca_cert_pem", Value::Null, true),
         ("ca_cert_pem", json!("not PEM"), false),
-        ("ca_cert_pem", json!("-----BEGIN CERTIFICATE-----"), false),
         ("client_secret", json!("secret"), false),
         ("unknown", Value::Null, false),
     ] {

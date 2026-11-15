@@ -94,30 +94,16 @@ fn the_written_out_settings_validate() {
 
 const PEM: &str = "-----BEGIN CERTIFICATE-----\\nY29uZm9ybWFuY2U=\\n-----END CERTIFICATE-----\\n";
 
-/// RED before the trust store: a `ca_cert_pem` was layered on the public roots for this plugin's
-/// hops (never checked to be a CA or unexpired). It is retired: any value is refused by name with
-/// its code, and every hop goes out on the one need busbar's trust store secures.
 #[test]
-fn a_plugin_ca_is_refused_by_name_and_the_hops_take_the_one_need() {
-    for value in [
-        format!("\"{PEM}\""),
-        "\"\"".to_string(),
-        "\"not a certificate\"".to_string(),
-    ] {
-        let settings = WRITTEN.replace(
-            "\"client_id\"",
-            &format!("\"ca_cert_pem\": {value}, \"client_id\""),
-        );
-        let r = refusal(&settings);
-        assert_eq!(r.outcome(), Outcome::Failed, "{value}");
-        assert!(
-            r.text()
-                .is_some_and(|t| t.starts_with("settings.ca_cert_pem: BUSBAR-3415")),
-            "{value}: {:?}",
-            r.text()
-        );
-    }
-    assert_eq!(NEEDS.len(), 1);
+fn a_set_ca_cert_pem_anchors_the_hops() {
+    let anchored = WRITTEN.replace(
+        "\"client_id\"",
+        &format!("\"ca_cert_pem\": \"{PEM}\", \"client_id\""),
+    );
+    assert!(<Github as Life>::validate(anchored.as_bytes()).is_ok());
+    let login = GithubLogin::open(&anchored, None).expect("opens");
+    assert_eq!(need_of(&login), NEED_ANCHORED);
+    assert!(!NEEDS[NEED_ANCHORED as usize].trust_from.is_absent());
     assert!(NEEDS[NEED_PUBLIC as usize].trust_from.is_absent());
     for public in [
         WRITTEN.to_string(),
@@ -126,6 +112,38 @@ fn a_plugin_ca_is_refused_by_name_and_the_hops_take_the_one_need() {
         let login = GithubLogin::open(&public, None).expect("opens");
         assert_eq!(need_of(&login), NEED_PUBLIC, "{public}");
     }
+}
+
+#[test]
+fn red_l5_a_blank_ca_cert_pem_is_refused_by_name() {
+    for blank in ["", "   ", "\\n\\t "] {
+        let settings = WRITTEN.replace(
+            "\"client_id\"",
+            &format!("\"ca_cert_pem\": \"{blank}\", \"client_id\""),
+        );
+        let r = refusal(&settings);
+        assert_eq!(r.outcome(), Outcome::Failed, "{blank:?}");
+        assert_eq!(
+            r.text(),
+            Some("settings.ca_cert_pem: blank: omit it, or give a PEM certificate"),
+            "{blank:?}"
+        );
+        assert!(GithubLogin::open(&settings, None).is_err(), "{blank:?}");
+    }
+}
+
+#[test]
+fn a_ca_cert_pem_that_is_not_a_certificate_is_refused_by_name() {
+    let settings = WRITTEN.replace(
+        "\"client_id\"",
+        "\"ca_cert_pem\": \"not a certificate\", \"client_id\"",
+    );
+    let r = refusal(&settings);
+    assert_eq!(r.outcome(), Outcome::Failed);
+    assert_eq!(
+        r.text(),
+        Some("settings.ca_cert_pem: not a PEM certificate (no -----BEGIN CERTIFICATE----- line)")
+    );
 }
 
 #[test]
@@ -264,7 +282,11 @@ fn red_l2_a_parked_flow_resumes_under_the_login_it_began_with() {
     let mut parked = begin(g.login());
     let rotated = WRITTEN
         .replace("https://github.com", "https://ghe.example")
-        .replace("https://api.github.com", "https://ghe.example/api/v3");
+        .replace("https://api.github.com", "https://ghe.example/api/v3")
+        .replace(
+            "\"client_id\"",
+            &format!("\"ca_cert_pem\": \"{PEM}\", \"client_id\""),
+        );
     <Github as Life>::refresh(&g, rotated.as_bytes(), &[b"secret-after"], 2).expect("refreshes");
     assert_eq!(g.login().cfg.token_base, "https://ghe.example");
 
@@ -292,7 +314,7 @@ fn red_l2_a_parked_flow_resumes_under_the_login_it_began_with() {
         need,
     });
     assert_eq!(step, LoginStep::Pending);
-    assert_eq!(needs, [NEED_PUBLIC]);
+    assert_eq!(needs, [NEED_ANCHORED]);
     assert_eq!(targets, ["https://ghe.example/login/oauth/access_token"]);
 }
 
