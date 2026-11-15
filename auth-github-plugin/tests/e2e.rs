@@ -61,6 +61,7 @@ fn pack_github(pack_bin: &std::path::Path, so: &std::path::Path, out: &std::path
             out.to_str().unwrap(),
             "--allow-unsigned",
         ])
+        .env_remove("BUSBAR_SIGN_KEY")
         .status()
         .expect("run busbar-plugin-pack");
     assert!(status.success(), "packing the github plugin must succeed");
