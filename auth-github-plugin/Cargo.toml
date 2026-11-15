@@ -29,5 +29,7 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 
 busbar-contract = { workspace = true, features = ["test-seal"] }
+# The safe test host (SDK-SAFE-TEST-HOST): the one busbar test dependency this package names.
+busbar-plugin-test = { workspace = true }
 [lints]
 workspace = true
