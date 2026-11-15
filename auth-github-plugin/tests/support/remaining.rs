@@ -8,6 +8,10 @@ use busbar_contract::conn::{
     ConnError, ConnId, Conns, DeclaredConns, InstanceId, NeedId, OpenDesc, Piece, PieceKind,
 };
 use busbar_contract::ids::StreamId;
+use busbar_contract::services::{
+    Caller, DiskDest, HookAsk, HostServices, Later, NestAsk, Ran, Reading, RecordsList, Stored,
+    TrustKeyRef, UNSERVED,
+};
 use busbar_contract::transport::ConnFacts;
 use busbar_plugin_loader::dispatch::{now_ns, ConnTable};
 use std::collections::HashMap;
@@ -21,6 +25,135 @@ fn host_table(conns: Arc<dyn DeclaredConns>) -> ConnTable {
             busbar_contract::secret_ref::Sugars::default(),
         ),
     )
+}
+
+/// The kernel's one clock as the host serves it (`clock.now`, the process clock): what the
+/// short-answer store keeps its identities against, as every real host serves it. A dispatcher
+/// without services answers no clock, and the store then keeps (and evicts) nothing. Every other
+/// service is unserved.
+struct HostClock;
+
+impl HostServices for HostClock {
+    fn now(&self) -> Reading {
+        Reading {
+            wall_ns: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64),
+            mono_ns: now_ns(),
+        }
+    }
+    fn dest_judge(&self, _: &str, _: u32, _: u32, _: Option<Later>) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn records_get(&self, _: &Caller, _: &str, _: &[u8], _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn records_list(&self, _: &Caller, _: RecordsList, _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn records_claim(&self, _: &Caller, _: &str, _: &[u8], _: u64, _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn sign(&self, _: &Caller, _: &[u8]) -> Stored {
+        Stored::refused(UNSERVED)
+    }
+    fn trust_sight(&self, _: &Caller, _: &str, _: &str, _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn trust_unreached(&self, _: &Caller, _: &str) -> Stored {
+        Stored::refused(UNSERVED)
+    }
+    fn trust_sight_item(&self, _: &Caller, _: &str, _: &str, _: &str, _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn trust_decide(
+        &self,
+        _: &Caller,
+        _: busbar_contract::abi::mechanism::ticket::Ticket,
+        _: TrustKeyRef<'_>,
+        _: Option<&str>,
+        _: bool,
+        _: Later,
+    ) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn trust_state(&self, _: &Caller, _: &str) -> Stored {
+        Stored::refused(UNSERVED)
+    }
+    fn trust_serves(&self, _: &Caller, _: &str, _: Option<&str>, _: Option<&str>) -> Stored {
+        Stored::refused(UNSERVED)
+    }
+    fn trust_due(&self, _: &Caller) -> Stored {
+        Stored::refused(UNSERVED)
+    }
+    fn trust_verify(&self, _: &Caller, _: &str, _: &[u8], _: &[u8]) -> Stored {
+        Stored::refused(UNSERVED)
+    }
+    fn entitlement_check(&self, _: &Caller, _: Option<u64>, _: &str) -> Stored {
+        Stored::refused(UNSERVED)
+    }
+    fn session_emit(&self, _: &Caller, _: u64, _: &[u8]) -> Stored {
+        Stored::refused(UNSERVED)
+    }
+    fn ticket_mint(&self, _: &Caller, _: Option<u64>, _: u64, _: &[u8], _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn ticket_take(&self, _: &Caller, _: Option<u64>) -> Stored {
+        Stored::refused(UNSERVED)
+    }
+    fn random_fill(&self, _: u64) -> Stored {
+        Stored::refused(UNSERVED)
+    }
+    fn records_secret(&self, _: &str, _: &str, _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn unit_nest(&self, _: &Caller, _: Option<u64>, _: NestAsk, _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn work_open(&self, _: &Caller, _: Option<u64>, _: &str, _: &[u8], _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn work_find(&self, _: &Caller, _: Option<u64>, _: &[u8], _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn work_settle(&self, _: &Caller, _: Option<u64>, _: u64, _: &[u8], _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn work_resume(&self, _: &Caller, _: Option<u64>, _: u64, _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn disk_append(&self, _: &DiskDest, _: Vec<u8>, _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn verify_lookup(&self, _: &Caller, _: &[u8], _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn verify_store(&self, _: &Caller, _: &[u8], _: &[u8], _: u64) -> Stored {
+        Stored::refused(UNSERVED)
+    }
+    fn content_scan(&self, _: &Caller, _: Option<u64>, _: &[u8], _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn hook_call(&self, _: &Caller, _: Option<u64>, _: HookAsk, _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+    fn snapshot_read(&self, _: &Caller, _: u32, _: Later) -> Ran {
+        Ran::Now(Stored::refused(UNSERVED))
+    }
+}
+
+/// The process's dispatcher serving the host's clock ([`HostClock`]), as the composition root
+/// builds one over the kernel's services.
+fn clocked_dispatcher() -> Arc<Dispatcher> {
+    Arc::new(Dispatcher::with_services(
+        DispatchConfig {
+            workers: 2,
+            watchdog_period: Duration::from_millis(20),
+            ..DispatchConfig::default()
+        },
+        Arc::new(HostClock),
+        busbar_contract::services::test_caller_binding(),
+    ))
 }
 
 const LOCAL: &str = r#"{"client_id":"Iv1.conformance","token_base":"http://127.0.0.1:8080","api_base":"http://127.0.0.1:8080"}"#;
@@ -312,7 +445,7 @@ fn open_warns_once_for_absent_or_empty_optional_secret_but_validation_does_not()
 
 #[test]
 fn short_answer_capacity_eviction_warns_without_exposing_the_identity() {
-    let d = dispatcher();
+    let d = clocked_dispatcher();
     for dropped in [false, true] {
         let conns = Arc::new(RateLimited {
             stream: false,
