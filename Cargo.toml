@@ -53,11 +53,9 @@ large_futures = "deny"
 
 [workspace.dependencies]
 foldhash = "0.2"
-busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "2d9b116a0ba4233ae7c44d5f2a49d7160189e5ca" }
-busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "2d9b116a0ba4233ae7c44d5f2a49d7160189e5ca" }
-"busbar-core-connector" = { "features" = ["test-support"], "git" = "https://github.com/GetBusbar/busbar", "rev" = "2d9b116a0ba4233ae7c44d5f2a49d7160189e5ca" }
-"busbar-transport-http" = { "git" = "https://github.com/GetBusbar/busbar-transport-http", "rev" = "16fc86ef3759b840b81ebb3723d7f97745c8049c" }
-"busbar-transport-tcp" = { "git" = "https://github.com/GetBusbar/busbar-transport-tcp", "rev" = "1428b87918713a91ff5af6c04d53db462158d5b7" }
+busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "6c8a3cfc42ac1955d160c16eacb6bd27a685e520" }
+busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "6c8a3cfc42ac1955d160c16eacb6bd27a685e520" }
+"busbar-core-connector" = { "features" = ["test-support"], "git" = "https://github.com/GetBusbar/busbar", "rev" = "6c8a3cfc42ac1955d160c16eacb6bd27a685e520" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
@@ -163,5 +161,5 @@ ulid = "1"
 # [patch] takes effect only at the consuming workspace root: these rows are core's
 # [patch.crates-io] rows at the pin in `.busbar-ref`.
 [patch.crates-io]
-serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "61b12ca45482dbecb3b8461ead62ae05d3777493" }
-granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "8c5ec50275a0056501615a039ca1a8e6be103da3" }
+serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "a94d2da01a448d348b5d14945e29192e511b8452" }
+granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "d31e9292a0be49de7d3a85ee07555bb9d0afce20" }
