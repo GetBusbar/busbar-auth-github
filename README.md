@@ -207,10 +207,5 @@ the pure helpers in `auth-github/src/tests.rs`, and `tests/abi_scan.rs` holds R1
 
 Apache-2.0. See [LICENSE](LICENSE).
 
-The live GitHub e2e runs core's published `busbar` and `busbar-plugin-pack`
-release binaries at `.busbar-ref`, named by `BUSBAR_BIN` and
-`BUSBAR_PLUGIN_PACK_BIN` (plugin CI exports both; either unset fails the test).
-It packs the plugin unsigned (`--allow-unsigned`) and boots busbar with the
-audited, default-off `plugins.trust.allow_unsigned: true`. WireMock and busbar readiness requests
-have bounded timeouts; the full callback, core-executed hops and issued-key
-assertions still run.
+The GitHub browser-login flow through a booted core is tested in core's QA suite
+(`dist/default/tests/auth_github_login_flow.rs`, GetBusbar/busbar#217), not here.
