@@ -5,33 +5,22 @@ version = "1.6.0"
 publish.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "The GitHub-OAuth login module as a droppable busbar plugin — a cdylib exporting the auth kind's door (login-capable, auth ABI v3). Drop it in the plugins folder and add `github` to auth.chain with a browser_login block; the plugin holds its client secret and runs the token exchange over its own need."
+description = "The GitHub-OAuth login module as a droppable busbar plugin: a cdylib exporting the auth kind's one symbol (login, REDIRECT kind). Drop it in the plugins folder and name it in auth.chain with a browser_login block; the plugin holds its client secret as a handle and runs the token exchange and the REST reads over FETCH."
 license.workspace = true
 
 [lib]
-crate-type = ["rlib", "cdylib"]   # cdylib: the dropped-in image exporting the door; rlib: the tests link it
+crate-type = ["rlib", "cdylib"]   # cdylib: the dropped-in image exporting `busbar_plugin`; rlib: the tests link it
 
 [dependencies]
-# busbar-auth-github is a SAME-REPO sibling crate (this plugin brings 100% of what it needs — the real
-# logic lives here, not in busbar). The one busbar crate is busbar-contract (#40), whose
-# `abi::sdk` carries the export macro — pinned by git rev to `.busbar-ref` field 1.
-busbar-contract = { workspace = true }
+# busbar-auth-github is a SAME-REPO sibling crate (the real logic lives there). The cdylib crate is the one
+# `export!` site, so it names busbar-plugin-abi too.
+busbar-plugin-abi = { workspace = true }
 busbar-auth-github = { path = "../auth-github" }
 
 [dev-dependencies]
-# The safe test host (SDK-SAFE-TEST-HOST) is the one busbar test dependency: the linked + dropped-in
-# conformance test (tests/conformance.rs) loads and drives the door through it, and tests/abi_scan.rs
-# runs R131 over this repository. The `test-seal` row below is the contract's own caller binding
-# (`services::test_caller_binding`, which `Host::new` takes), which the facade does not re-export.
+# The one busbar test dependency (IF §15 rule 1b): the conformance suites (`suites::auth`, `suites::migrate`),
+# FakeNeeds, and R131's scan (tests/abi_scan.rs).
 busbar-plugin-test = { workspace = true }
-# UNPORTED tests (tests/conformance.rs, tests/former_names.rs, tests/support/remaining.rs) still need the
-# loader until the safe-host rows they wait for land; R131 stays red on them (TST-4: not deleted).
-busbar-plugin-loader = { workspace = true, features = ["test-support"] }
-busbar-contract = { workspace = true, features = ["test-seal"] }
-base64 = { workspace = true }
-reqwest = { workspace = true, features = ["json", "blocking"] }
-serde_json = { workspace = true }
-sha2 = { workspace = true }
 
 [lints]
 workspace = true
