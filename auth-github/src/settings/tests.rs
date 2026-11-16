@@ -82,8 +82,6 @@ fn the_schema_declares_the_principal_format() {
 
 #[test]
 fn a_refusal_names_a_key_and_never_echoes_a_value() {
-    let err = read(br#"{"client_id":"c","scopes":"swordfish"}"#)
-        .err()
-        .expect("refused");
+    let err = read(br#"{"client_id":"c","scopes":"swordfish"}"#).expect_err("refused");
     assert!(!format!("{err:?}").contains("swordfish"));
 }
