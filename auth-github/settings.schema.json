@@ -1,13 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "GitHub login settings",
-  "description": "The lifecycle configuration parsed as GitHubConfig. client_secret is resolved by the host via the Statement secret_refs and lent separately, never accepted in this settings object. Lifecycle validation also checks normalized URL hosts and the plaintext transport policy.",
+  "description": "The instance settings core's binder hands the plugin: the operator's document with the client secret (/client_secret) and the extra root CA (/ca_cert_pem) already replaced by the handle objects core writes. Hop bases default to github.com; GitHub Enterprise Server writes all three. The plugin's transport facts (every endpoint these settings name) are declared by `check`; core judges them.",
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "client_id",
-    "api_base",
-    "token_base"
+    "client_id"
   ],
   "properties": {
     "client_id": {
@@ -29,30 +27,68 @@
     "api_base": {
       "type": "string",
       "pattern": "^https?://",
-      "description": "Must be written explicitly so its host enters the hop allowlist. HTTP is permitted only for a private or loopback host. Also defines the immutable identity namespace, including its GHES path. Credentials, query, fragment and whitespace are refused."
+      "default": "https://api.github.com",
+      "description": "REST API base; for GitHub Enterprise Server https://<host>/api/v3. Also defines the immutable identity namespace, including its GHES path. Credentials, query, fragment and whitespace are refused."
     },
     "authorize_base": {
       "type": "string",
       "pattern": "^https?://",
       "default": "https://github.com",
-      "description": "HTTP(S) URL with a host; authorize redirects also permit public HTTP."
+      "description": "HTTP(S) URL with a host: where the browser is sent."
     },
     "token_base": {
       "type": "string",
       "pattern": "^https?://",
-      "description": "Must be written explicitly so its host enters the hop allowlist. HTTP is permitted only for a private or loopback host."
+      "default": "https://github.com",
+      "description": "HTTP(S) URL with a host: the token endpoint's web base."
     },
     "fetch_orgs": {
       "type": "boolean",
       "default": true
     },
     "ca_cert_pem": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "pattern": "-----BEGIN CERTIFICATE-----",
-      "description": "Optional additional CA certificate PEM; lifecycle requires the BEGIN CERTIFICATE marker."
+      "description": "An additional trusted root CA, as the trust handle core's binder wrote (core parsed the operator's PEM).",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "$trust"
+          ],
+          "properties": {
+            "$trust": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "client_secret": {
+      "description": "The OAuth client secret, as the secret handle core's binder wrote (browser_login.client_secret).",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "$secret"
+          ],
+          "properties": {
+            "$secret": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     }
   },
   "allOf": [
@@ -89,7 +125,7 @@
   "x-busbar-principal-domain-fields": [
     {
       "pointer": "/api_base",
-      "required": true
+      "required": false
     }
   ]
 }

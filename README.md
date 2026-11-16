@@ -15,8 +15,7 @@ The GitHub-OAuth login module as a droppable busbar plugin: a cdylib exporting t
 
 <a href="https://codecov.io/gh/GetBusbar/busbar-auth-github"><img src="https://codecov.io/gh/GetBusbar/busbar-auth-github/branch/dev/graph/badge.svg" alt="Coverage"></a>
 
-**GitHub-OAuth login for busbar** — a login-capable auth plugin (the auth kind's door, auth ABI
-v3). A user signs in with GitHub; busbar establishes their identity as
+**GitHub-OAuth login for busbar** — a login-capable auth plugin (the auth kind, REDIRECT login, plugin ABI 3). A user signs in with GitHub; busbar establishes their identity as
 `github-v2:<domain>:user:<id>` with that same user grant and `github-v2:<domain>:org:<id>` organization grants, then resolves those groups to policy
 through the operator's `auth.role_bindings.github:` bindings.
 
@@ -152,8 +151,8 @@ cargo test
 ```
 
 The `busbar-auth-github` crate (`auth-github/`) is the reusable logic (statically linkable);
-`busbar-auth-github-plugin` (`auth-github-plugin/`) is the thin `cdylib` that exports the auth C ABI via `busbar_contract::export_door!` (exporting
-`busbar_auth_github::door::door`).
+`busbar-auth-github-plugin` (`auth-github-plugin/`) is the thin `cdylib` that exports the plugin's one symbol via `busbar_plugin_abi::export!`
+(exporting `busbar_auth_github::PLUGIN`).
 
 ### ABI notes / caveats
 
@@ -199,10 +198,10 @@ The `busbar-auth-github` crate (`auth-github/`) is the reusable logic (staticall
 cargo test --workspace --locked
 ```
 
-`auth-github-plugin/tests/conformance.rs` loads the linked and the dropped-in door through busbar's
-plugin loader and drives both over a host-side connection double (`conformance.json` lists the
-credentials no answer or log may carry). `tests/e2e.rs` is the live end-to-end against a real busbar
-and a wiremock GitHub (CI's `wiremock` service).
+`auth-github-plugin/tests/suite.rs` runs the SDK auth and `migrate` suites (`busbar-plugin-test`) on the
+linked plugin and, in CI, its release cdylib. The hop machine is tested sans-IO in `auth-github/src/login/tests.rs`,
+the pure helpers in `auth-github/src/tests.rs`, and `tests/abi_scan.rs` holds R131 (no `unsafe` outside
+`busbar-ffi`) over the repository.
 
 ## License
 

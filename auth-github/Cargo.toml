@@ -5,28 +5,23 @@ version = "1.6.0"
 publish.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "The GitHub-OAuth login module for busbar: drive GitHub's authorization-code → opaque-access-token → REST /user → /user/orgs flow and map it to a Principal (provider-scoped numeric user and organization identities). The plugin holds its own client secret (resolved by the kernel from browser_login.client_secret) and runs the hops itself over the selected outbound need."
+description = "The GitHub-OAuth login module for busbar: drive GitHub's authorization-code → opaque-access-token → REST /user → /user/orgs flow and map it to an identity (provider-scoped numeric user and organization identities). The plugin names its own endpoints through `check` and runs the hops itself over FETCH needs; core owns the PKCE pair, the state and the login outcome pages."
 license.workspace = true
 
 [dependencies]
+# The one busbar crate a plugin names is the plugin ABI (IF §15 rule 1a). Pinned by git rev to the busbar
+# commit in `.busbar-ref`.
+busbar-plugin-abi = { workspace = true }
 base64 = { workspace = true }
-# The busbar crate a plugin names is contract only. Pinned by git rev to the busbar commit in
-# `.busbar-ref`; a busbar build that links this crate `[patch]`es the busbar git source to its own
-# tree, so ONE copy of the contract links.
-busbar-contract = { workspace = true }
+httpdate = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
-foldhash = { workspace = true }
-zeroize = { workspace = true }
-tracing = { workspace = true }
+sonic-rs = { workspace = true }
 url = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 jsonschema = { workspace = true }
-tracing-subscriber = { workspace = true }
-# The chip in this crate's own tests (`abi::sdk::test_support::chip`): a request's sealed head and
-# form body read back as the wire carries them. Dev-only (`test-seal`), never in a shipped image.
-busbar-contract = { workspace = true, features = ["test-seal"] }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

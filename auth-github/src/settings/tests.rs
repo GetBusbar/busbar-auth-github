@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The signed settings schema and the real reader (`settings::read`, what `check` and `open` run) agree on
+//! representative settings, and the schema's defaults are the reader's.
+
+use super::read;
+use serde_json::{json, Value};
+
+const SCHEMA: &str = include_str!("../../settings.schema.json");
+
+fn check(settings: &Value, accepted: bool) {
+    let schema: Value = serde_json::from_str(SCHEMA).expect("schema JSON");
+    let validator = jsonschema::validator_for(&schema).expect("valid settings schema");
+    let bytes = serde_json::to_vec(settings).expect("settings JSON");
+    assert_eq!(validator.is_valid(settings), accepted, "schema: {settings}");
+    assert_eq!(read(&bytes).is_ok(), accepted, "reader: {settings}");
+}
+
+#[test]
+fn the_schema_and_the_reader_agree() {
+    let minimal = json!({"client_id": "client"});
+    check(&minimal, true);
+    check(&json!({}), false);
+    check(&json!([]), false);
+    for (key, value, accepted) in [
+        ("client_id", json!(""), false),
+        ("client_id", json!(" "), true),
+        ("scopes", json!([]), false),
+        ("scopes", json!(["user"]), true),
+        ("scopes", json!([42]), false),
+        ("fetch_orgs", json!(false), true),
+        ("fetch_orgs", Value::Null, false),
+        ("ca_cert_pem", Value::Null, true),
+        ("ca_cert_pem", json!({"$trust": 1}), true),
+        ("ca_cert_pem", json!("not PEM"), false),
+        ("client_secret", json!({"$secret": 1}), true),
+        ("client_secret", json!({"$secret": 0}), false),
+        ("client_secret", json!("secret"), false),
+        ("unknown", Value::Null, false),
+    ] {
+        let mut settings = minimal.clone();
+        settings[key] = value;
+        check(&settings, accepted);
+    }
+    let mut login_only = minimal.clone();
+    login_only["fetch_orgs"] = json!(false);
+    login_only["scopes"] = json!([]);
+    check(&login_only, true);
+    let (cfg, _) = read(br#"{"client_id":"client"}"#).expect("minimal reads");
+    let schema: Value = serde_json::from_str(SCHEMA).expect("schema JSON");
+    let props = &schema["properties"];
+    assert_eq!(props["scopes"]["default"], json!(cfg.scopes));
+    assert_eq!(props["api_base"]["default"], cfg.api_base);
+    assert_eq!(props["authorize_base"]["default"], cfg.authorize_base);
+    assert_eq!(props["token_base"]["default"], cfg.token_base);
+    assert_eq!(props["fetch_orgs"]["default"], cfg.fetch_orgs);
+}
+
+#[test]
+fn an_api_base_that_is_no_identity_domain_is_refused() {
+    for base in [
+        "https://u:p@api.github.com",
+        "https://api.github.com?x=1",
+        "https://api.github.com#fragment",
+    ] {
+        let settings = json!({"client_id": "client", "api_base": base});
+        let bytes = serde_json::to_vec(&settings).expect("settings JSON");
+        assert!(read(&bytes).is_err(), "{base}");
+    }
+}
+
+#[test]
+fn the_schema_declares_the_principal_format() {
+    let schema: Value = serde_json::from_str(SCHEMA).expect("schema JSON");
+    assert_eq!(schema["x-busbar-principal-format"], "github-v2");
+    assert_eq!(
+        schema["x-busbar-principal-domain-fields"],
+        json!([{"pointer": "/api_base", "required": false}])
+    );
+}
+
+#[test]
+fn a_refusal_names_a_key_and_never_echoes_a_value() {
+    let err = read(br#"{"client_id":"c","scopes":"swordfish"}"#)
+        .err()
+        .expect("refused");
+    assert!(!format!("{err:?}").contains("swordfish"));
+}

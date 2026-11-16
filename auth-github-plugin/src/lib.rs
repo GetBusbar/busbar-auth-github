@@ -1,38 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The **GitHub-OAuth login module as a droppable busbar plugin**: the logic crate re-exported whole,
-//! and its door (`busbar_auth_github::door`, the auth kind's table, login-capable) exported as
-//! this image's ONE symbol, `busbar_plugin_door` (`export_door!`). Build it, drop the packed tarball
-//! into the engine's plugins folder, add `github` to `auth.chain` with a `browser_login` block, and
-//! configure the module `config`. The plugin holds its own client secret (the Statement's secret
-//! reference) and runs the token exchange and the `/user` and `/user/orgs` reads over its own need.
+//! The **GitHub-OAuth login module as a droppable busbar plugin**: the logic crate's `PLUGIN` header,
+//! exported as this image's ONE symbol, `busbar_plugin` (`export!`). Build it, drop the packed tarball into
+//! the engine's plugins folder, name `github` in `auth.chain` with a `browser_login` block, and configure the
+//! module's settings. The plugin holds its client secret as a handle core's custody answers and runs the token
+//! exchange and the `/user` and `/user/orgs` reads over FETCH needs.
 //!
-//! This crate is `deny`, not `forbid`: the export macro's `#[unsafe(no_mangle)]` is the one reviewed
-//! exemption (a `forbid` cannot be lifted for it). The logic crate is `#![deny(unsafe_code)]` and
-//! exports nothing, so a build that links it carries no door symbol.
+//! This crate cannot `forbid(unsafe_code)`: `export!`'s one `#[unsafe(no_mangle)]` attribute is the only
+//! `unsafe` token a plugin crate carries. The logic crate holds no `unsafe` and exports nothing, so a build that
+//! links it carries no symbol.
 
-#![deny(unsafe_code)]
+#![deny(missing_docs)]
 
-pub use busbar_auth_github::{door, MACRO_DOOR};
-
-/// The exported door: the macro's `#[no_mangle]` symbol is the one exemption.
-// busbar:request-path
-#[cfg_attr(
-    not(test),
-    deny(
-        clippy::disallowed_macros,
-        clippy::disallowed_methods,
-        clippy::disallowed_types,
-        clippy::redundant_clone,
-        clippy::format_push_string,
-        clippy::needless_collect,
-        clippy::or_fun_call,
-        clippy::needless_pass_by_value,
-        clippy::allow_attributes,
-        clippy::allow_attributes_without_reason
-    )
-)]
-mod exported {
-    busbar_contract::export_door!(busbar_auth_github::door);
-}
+busbar_plugin_abi::export!(busbar_auth_github::PLUGIN);
