@@ -1,0 +1,534 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The hop machine's tests: scripted far-end answers fed to [`GithubLogin::advance`], hermetic (the machine is
+//! sans-IO). They cover what the old door tests held and the SDK suites cannot reach (a login is FETCH needs,
+//! which `suites::auth` does not script): the hop order, what each answer means, pagination, the rate-limit
+//! hint, and the outage/decline split core's outcome page rests on (IF §8.3, C-LOGIN-OUTAGE).
+
+use super::*;
+use crate::settings;
+
+const REDIRECT: &str = "https://busbar.example/auth/token";
+const USER: &str = r#"{"login":"octocat","id":583231,"name":"The Octocat"}"#;
+const DOMAIN: &str = "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ";
+
+fn login_with(config: &str) -> GithubLogin {
+    let (cfg, domain) = settings::read(config.as_bytes()).expect("settings read");
+    GithubLogin { cfg, domain }
+}
+
+fn login() -> GithubLogin {
+    login_with(r#"{"client_id":"Iv1.client"}"#)
+}
+
+fn reply(status: u16, body: &str) -> Answer {
+    Answer {
+        status,
+        fields: ReplyFields::default(),
+        body: Wiped::new(body.as_bytes().to_vec()),
+    }
+}
+
+fn reply_with(status: u16, fields: &[(&str, &str)], body: &str) -> Answer {
+    Answer {
+        status,
+        fields: ReplyFields::kept(fields.iter().map(|(n, v)| (*n, v.as_bytes()))),
+        body: Wiped::new(body.as_bytes().to_vec()),
+    }
+}
+
+/// The hop the step asks to send.
+fn send(step: Step) -> HopSpec {
+    match step {
+        Step::Send(hop) => hop,
+        Step::Done(done) => panic!("expected a hop, the login ended: {done:?}"),
+    }
+}
+
+/// The outcome the step ended with.
+fn done(step: Step) -> Done {
+    match step {
+        Step::Done(done) => done,
+        Step::Send(hop) => panic!(
+            "expected the login to end, it sent {} {}",
+            hop.method, hop.url
+        ),
+    }
+}
+
+fn started(l: &GithubLogin) -> (Flow, HopSpec) {
+    let mut flow = l.start(Some("authcode"), Some(REDIRECT), Some("verifier"));
+    let hop = send(l.advance(&mut flow, None, 1_000));
+    (flow, hop)
+}
+
+/// Run the chain: the answers in order, each fed after its hop is sent. Returns the hops sent and the end.
+fn run(l: &GithubLogin, answers: Vec<Answer>) -> (Vec<HopSpec>, Done) {
+    let (mut flow, first) = started(l);
+    let mut hops = vec![first];
+    for answer in answers {
+        match l.advance(&mut flow, Some(answer), 1_000) {
+            Step::Send(hop) => hops.push(hop),
+            Step::Done(end) => return (hops, end),
+        }
+    }
+    panic!("the answers ran out with the login still sending");
+}
+
+fn token() -> Answer {
+    reply(
+        200,
+        r#"{"access_token":"synthetic_tok","token_type":"bearer"}"#,
+    )
+}
+
+fn orgs_page(first_id: u64, n: u64) -> String {
+    let entries: Vec<String> = (0..n)
+        .map(|i| format!(r#"{{"login":"o{i}","id":{}}}"#, first_id + i))
+        .collect();
+    format!("[{}]", entries.join(","))
+}
+
+fn outage_of(end: Done) -> (Option<u64>, Option<u16>) {
+    match end {
+        Done::Outage {
+            retry_after,
+            status,
+            ..
+        } => (retry_after, status),
+        other => panic!("expected an outage, got {other:?}"),
+    }
+}
+
+fn is_decline(end: &Done) -> bool {
+    matches!(end, Done::Decline(_))
+}
+
+#[test]
+fn a_member_signs_in_with_the_user_and_org_groups() {
+    let l = login();
+    let orgs = r#"[{"login":"github","id":3},{"login":"octo-org","id":4}]"#;
+    let (hops, end) = run(&l, vec![token(), reply(200, USER), reply(200, orgs)]);
+    assert_eq!(
+        hops.iter().map(|h| h.url.as_str()).collect::<Vec<_>>(),
+        [
+            "https://github.com/login/oauth/access_token",
+            "https://api.github.com/user",
+            "https://api.github.com/user/orgs?per_page=100",
+        ]
+    );
+    let Done::Identity {
+        principal,
+        truncated,
+    } = end
+    else {
+        panic!("expected an identity");
+    };
+    assert!(!truncated);
+    assert_eq!(principal.id, format!("{DOMAIN}:user:583231"));
+    assert_eq!(principal.name.as_deref(), Some("The Octocat"));
+    assert_eq!(
+        principal.roles,
+        [
+            format!("{DOMAIN}:user:583231"),
+            format!("{DOMAIN}:org:3"),
+            format!("{DOMAIN}:org:4"),
+        ]
+    );
+}
+
+#[test]
+fn the_token_exchange_carries_the_callback_and_names_the_secret_field() {
+    let l = login();
+    let (_, hop) = started(&l);
+    assert_eq!(hop.method, "POST");
+    assert_eq!(hop.secret_form_field, Some("client_secret"));
+    let field = |name: &str| {
+        hop.form
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(field("code"), Some("authcode"));
+    assert_eq!(field("redirect_uri"), Some(REDIRECT));
+    assert_eq!(field("code_verifier"), Some("verifier"));
+    assert_eq!(field("client_secret"), None);
+}
+
+#[test]
+fn the_rest_hops_present_the_bearer_the_token_step_gave_and_no_other() {
+    let l = login();
+    let (mut flow, _) = started(&l);
+    assert!(
+        l.bearer(&flow).is_none(),
+        "no token before the exchange answers"
+    );
+    let hop = send(l.advance(&mut flow, Some(token()), 1_000));
+    assert_eq!(hop.url, "https://api.github.com/user");
+    assert_eq!(
+        l.bearer(&flow).map(Wiped::as_slice),
+        Some(&b"synthetic_tok"[..])
+    );
+    // A poisoned org list cannot swap the token mid-flow.
+    let hop = send(l.advance(&mut flow, Some(reply(200, USER)), 1_000));
+    assert!(hop.url.contains("/user/orgs"));
+    let poisoned =
+        r#"[{"login":"acme","id":1,"description":"x&access_token=synthetic_ATTACKER&y"}]"#;
+    let end = done(l.advance(&mut flow, Some(reply(200, poisoned)), 1_000));
+    assert!(matches!(end, Done::Identity { .. }));
+}
+
+#[test]
+fn fetch_orgs_false_identifies_after_user_with_two_hops() {
+    let l = login_with(r#"{"client_id":"Iv1.client","fetch_orgs":false,"scopes":["read:user"]}"#);
+    let (hops, end) = run(&l, vec![token(), reply(200, USER)]);
+    assert_eq!(hops.len(), 2);
+    let Done::Identity { principal, .. } = end else {
+        panic!("expected an identity");
+    };
+    assert_eq!(principal.roles, [format!("{DOMAIN}:user:583231")]);
+}
+
+#[test]
+fn the_ghes_bases_name_the_hops() {
+    let l = login_with(
+        r#"{"client_id":"c","api_base":"https://ghe.corp.example/api/v3","authorize_base":"https://ghe.corp.example","token_base":"https://ghe.corp.example"}"#,
+    );
+    let (hops, _) = run(&l, vec![token(), reply(200, USER)]);
+    assert_eq!(
+        hops[0].url,
+        "https://ghe.corp.example/login/oauth/access_token"
+    );
+    assert_eq!(hops[1].url, "https://ghe.corp.example/api/v3/user");
+}
+
+#[test]
+fn an_incomplete_callback_is_declined_with_no_hop_sent() {
+    let l = login();
+    for (code, redirect, verifier) in [
+        (None, Some(REDIRECT), Some("v")),
+        (Some("c"), None, Some("v")),
+        (Some("c"), Some(REDIRECT), None),
+        (Some(""), Some(REDIRECT), Some("v")),
+        (Some("c"), Some(REDIRECT), Some("")),
+    ] {
+        let mut flow = l.start(code, redirect, verifier);
+        assert!(is_decline(&done(l.advance(&mut flow, None, 1_000))));
+    }
+}
+
+#[test]
+fn an_idp_5xx_or_429_is_an_outage_with_its_status_and_retry_hint() {
+    let l = login();
+    for status in [500, 502, 503, 429] {
+        let (_, end) = run(&l, vec![reply_with(status, &[("retry-after", "30")], "")]);
+        assert_eq!(outage_of(end), (Some(30), Some(status)));
+    }
+    let (_, end) = run(&l, vec![token(), reply(503, "")]);
+    assert_eq!(outage_of(end), (None, Some(503)));
+}
+
+#[test]
+fn a_revoked_token_is_declined_and_goes_no_further() {
+    let l = login();
+    let (hops, end) = run(
+        &l,
+        vec![token(), reply(401, r#"{"message":"Bad credentials"}"#)],
+    );
+    assert_eq!(hops.len(), 2);
+    assert!(is_decline(&end));
+    let (hops, end) = run(&l, vec![token(), reply(200, USER), reply(401, "")]);
+    assert_eq!(hops.len(), 3);
+    assert!(is_decline(&end));
+}
+
+#[test]
+fn the_users_own_bad_code_is_declined_and_the_operators_error_is_an_outage() {
+    let l = login();
+    for body in [
+        r#"{"error":"bad_verification_code"}"#,
+        r#"{"error":"expired_token"}"#,
+        "error=bad_verification_code&error_description=x",
+    ] {
+        let (_, end) = run(&l, vec![reply(200, body)]);
+        assert!(is_decline(&end), "{body}");
+    }
+    for body in [
+        r#"{"error":"incorrect_client_credentials"}"#,
+        r#"{"error":"redirect_uri_mismatch"}"#,
+        r#"{"error":"application_suspended"}"#,
+        r#"{"error":"some_foreign_code"}"#,
+        "",
+        "<html>bad gateway</html>",
+        r#"{"access_token":"secret","token_type":"mac"}"#,
+    ] {
+        let (_, end) = run(&l, vec![reply(200, body)]);
+        assert!(matches!(end, Done::Outage { .. }), "{body}");
+    }
+}
+
+#[test]
+fn a_400_token_error_declines_only_with_an_rfc_6749_code() {
+    let l = login();
+    let (_, end) = run(&l, vec![reply(400, r#"{"error":"invalid_grant"}"#)]);
+    assert!(is_decline(&end));
+    let (_, end) = run(&l, vec![reply(401, r#"{"error":"invalid_client"}"#)]);
+    assert!(is_decline(&end));
+    let (_, end) = run(&l, vec![reply(400, r#"{"error":"redirect_uri_mismatch"}"#)]);
+    assert!(matches!(end, Done::Outage { .. }));
+    let (_, end) = run(&l, vec![reply(404, r#"{"error":"invalid_grant"}"#)]);
+    assert!(matches!(end, Done::Outage { .. }));
+}
+
+#[test]
+fn a_non_2xx_answer_is_never_a_token_even_with_one_in_it() {
+    let l = login();
+    let (hops, end) = run(
+        &l,
+        vec![reply(
+            400,
+            r#"{"access_token":"synthetic_x","error":"invalid_grant"}"#,
+        )],
+    );
+    assert_eq!(hops.len(), 1);
+    assert!(is_decline(&end));
+}
+
+#[test]
+fn a_form_encoded_token_response_is_accepted() {
+    let l = login();
+    let (hops, _) = run(
+        &l,
+        vec![
+            reply(200, "access_token=synthetic_form&token_type=bearer"),
+            reply(200, USER),
+        ],
+    );
+    assert_eq!(hops.len(), 3);
+}
+
+#[test]
+fn an_unreadable_user_or_org_list_is_an_outage_never_a_zero_group_login() {
+    let l = login();
+    for user in [
+        r#"{"login":"x"}"#,
+        "{ not json",
+        r#"{"login":"x","id":0}"#,
+        "",
+    ] {
+        let (_, end) = run(&l, vec![token(), reply(200, user)]);
+        assert!(matches!(end, Done::Outage { .. }), "{user}");
+    }
+    for orgs in ["[{bad", r#"{"message":"Not Found"}"#, r#"[{"login":"a"}]"#] {
+        let (_, end) = run(&l, vec![token(), reply(200, USER), reply(200, orgs)]);
+        assert!(matches!(end, Done::Outage { .. }), "{orgs}");
+    }
+}
+
+#[test]
+fn a_403_on_the_org_list_is_the_operators_scope_and_an_outage() {
+    let l = login();
+    let (_, end) = run(&l, vec![token(), reply(200, USER), reply(403, "")]);
+    assert_eq!(outage_of(end), (None, Some(403)));
+}
+
+#[test]
+fn a_rate_limited_403_is_an_outage_with_the_reset_as_the_hint() {
+    let l = login();
+    let fields = [
+        ("x-ratelimit-remaining", "0"),
+        ("x-ratelimit-reset", "1090"),
+    ];
+    let (_, end) = run(&l, vec![token(), reply_with(403, &fields, "")]);
+    assert_eq!(outage_of(end), (Some(90), Some(403)));
+}
+
+#[test]
+fn the_retry_hint_reads_seconds_dates_and_resets_against_the_clock() {
+    let fields =
+        |pairs: &[(&str, &str)]| ReplyFields::kept(pairs.iter().map(|(n, v)| (*n, v.as_bytes())));
+    assert_eq!(retry_hint(&fields(&[("retry-after", "120")]), 5), Some(120));
+    assert_eq!(retry_hint(&fields(&[("retry-after", "0")]), 5), Some(0));
+    assert_eq!(
+        retry_hint(
+            &fields(&[("retry-after", "Thu, 01 Jan 1970 00:10:00 GMT")]),
+            100
+        ),
+        Some(500)
+    );
+    assert_eq!(
+        retry_hint(
+            &fields(&[("retry-after", "Thu, 01 Jan 1970 00:00:10 GMT")]),
+            100
+        ),
+        Some(0)
+    );
+    let reset = fields(&[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "160")]);
+    assert_eq!(retry_hint(&reset, 100), Some(60));
+    let not_spent = fields(&[("x-ratelimit-remaining", "7"), ("x-ratelimit-reset", "160")]);
+    assert_eq!(retry_hint(&not_spent, 100), None);
+    for bad in ["", "-1", "+5", "1.5", "soon"] {
+        assert_eq!(
+            retry_hint(&fields(&[("retry-after", bad)]), 5),
+            None,
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn the_org_list_is_followed_past_page_one_on_the_api_origin() {
+    let l = login();
+    let next = [(
+        "link",
+        r#"<https://api.github.com/user/orgs?per_page=100&page=2>; rel="next""#,
+    )];
+    let (hops, end) = run(
+        &l,
+        vec![
+            token(),
+            reply(200, USER),
+            reply_with(200, &next, &orgs_page(1, 2)),
+            reply(200, &orgs_page(10, 1)),
+        ],
+    );
+    assert_eq!(hops.len(), 4);
+    assert_eq!(
+        hops[3].url,
+        "https://api.github.com/user/orgs?per_page=100&page=2"
+    );
+    let Done::Identity {
+        principal,
+        truncated,
+    } = end
+    else {
+        panic!("expected an identity");
+    };
+    assert!(!truncated);
+    assert_eq!(principal.roles.len(), 1 + 3);
+}
+
+#[test]
+fn the_org_list_stops_at_ten_pages_and_says_it_is_truncated() {
+    let l = login();
+    let next = [(
+        "link",
+        r#"<https://api.github.com/user/orgs?page=2>; rel="next""#,
+    )];
+    let mut answers = vec![token(), reply(200, USER)];
+    for page in 0..MAX_ORG_PAGES as u64 {
+        answers.push(reply_with(200, &next, &orgs_page(page * 10 + 1, 1)));
+    }
+    let (hops, end) = run(&l, answers);
+    assert_eq!(hops.len(), 2 + MAX_ORG_PAGES);
+    let Done::Identity {
+        principal,
+        truncated,
+    } = end
+    else {
+        panic!("expected an identity");
+    };
+    assert!(truncated);
+    assert_eq!(principal.roles.len(), 1 + MAX_ORG_PAGES);
+}
+
+#[test]
+fn a_next_link_off_the_api_origin_or_unreadable_is_an_outage() {
+    let l = login();
+    for link in [
+        r#"<https://evil.example/user/orgs?page=2>; rel="next""#,
+        r#"<http://api.github.com/user/orgs?page=2>; rel="next""#,
+        r#"<https://u:p@api.github.com/user/orgs?page=2>; rel="next""#,
+        r#"<https://api.github.com:8443/user/orgs?page=2>; rel="next""#,
+        "garbage",
+    ] {
+        let fields = [("link", link)];
+        let (_, end) = run(
+            &l,
+            vec![token(), reply(200, USER), reply_with(200, &fields, "[]")],
+        );
+        assert!(matches!(end, Done::Outage { .. }), "{link}");
+    }
+}
+
+#[test]
+fn a_relative_next_link_resolves_against_the_page_it_came_on() {
+    let l = login_with(r#"{"client_id":"c","api_base":"https://ghe.example/api/v3"}"#);
+    let ok = [("link", r#"</api/v3/user/orgs?page=2>; rel="next""#)];
+    let (hops, _) = run(
+        &l,
+        vec![
+            token(),
+            reply(200, USER),
+            reply_with(200, &ok, "[]"),
+            reply(200, "[]"),
+        ],
+    );
+    assert_eq!(hops[3].url, "https://ghe.example/api/v3/user/orgs?page=2");
+    let off_base = [("link", r#"</other/user/orgs?page=2>; rel="next""#)];
+    let (_, end) = run(
+        &l,
+        vec![token(), reply(200, USER), reply_with(200, &off_base, "[]")],
+    );
+    assert!(matches!(end, Done::Outage { .. }));
+}
+
+#[test]
+fn a_reply_over_the_cap_is_an_outage() {
+    let l = login();
+    let big = "x".repeat(MAX_HOP_REPLY_BYTES + 1);
+    let (_, end) = run(&l, vec![reply(200, &big)]);
+    assert_eq!(outage_of(end), (None, Some(200)));
+}
+
+#[test]
+fn an_empty_token_is_no_token() {
+    let l = login();
+    for body in [r#"{"access_token":""}"#, "access_token=&scope=x"] {
+        let (_, end) = run(&l, vec![reply(200, body)]);
+        assert!(matches!(end, Done::Outage { .. }), "{body}");
+    }
+}
+
+#[test]
+fn begin_is_the_authorize_url_with_core_s_state_and_challenge_and_no_secret() {
+    let l = login();
+    let url = l.begin_login(REDIRECT, "state-xyz", "challenge-abc", ["repo", "read:org"]);
+    assert!(url.starts_with(
+        "https://github.com/login/oauth/authorize?response_type=code&client_id=Iv1.client"
+    ));
+    assert!(url.contains("state=state-xyz"));
+    assert!(url.contains("code_challenge=challenge-abc&code_challenge_method=S256"));
+    assert!(
+        url.contains("scope=read%3Aorg%20read%3Auser%20repo"),
+        "{url}"
+    );
+    assert!(!url.contains("secret"));
+}
+
+#[test]
+fn the_reply_fields_keep_the_first_value_and_join_repeated_links() {
+    let kept = ReplyFields::kept([
+        ("Retry-After", &b"5"[..]),
+        ("retry-after", &b"9"[..]),
+        ("Link", &b"<https://a.example/1>; rel=\"prev\""[..]),
+        ("link", &b"<https://a.example/2>; rel=\"next\""[..]),
+        ("x-other", &b"ignored"[..]),
+    ]);
+    assert_eq!(kept.retry_after.as_deref(), Some("5"));
+    assert_eq!(
+        kept.link.as_deref(),
+        Some(r#"<https://a.example/1>; rel="prev", <https://a.example/2>; rel="next""#)
+    );
+    let bad = ReplyFields::kept([("link", &[0xff, 0xfe][..])]);
+    assert_eq!(bad.link.as_deref(), Some("\u{fffd}"));
+}
+
+#[test]
+fn the_hop_form_is_wiped_by_wipe_hop() {
+    let l = login();
+    let (_, mut hop) = started(&l);
+    wipe_hop(&mut hop);
+    assert!(hop.form.iter().all(|(_, v)| v.bytes().all(|b| b == 0)));
+}

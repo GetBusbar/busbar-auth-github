@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! GitHub-login logic tests: the pure helpers (URLs, hop descriptions, body parsers), hermetic. The
+//! GitHub-login logic tests: the pure helpers (URLs, hop descriptions, body parsers), hermetic.
 
 use super::*;
-use busbar_contract::abi::sdk::test_support::chip;
 
-/// Whether `token` holds exactly `want` (the chip's constant-time equality; it has no getter).
-fn holds(token: Option<Cred>, want: &str) -> bool {
-    token.is_some_and(|t| t == chip::cred(want))
+/// Whether `token` holds exactly `want`.
+fn holds(token: Option<Wiped>, want: &str) -> bool {
+    token.is_some_and(|t| t.as_slice() == want.as_bytes())
 }
 
 /// The principal the production decoders ([`parse_user`], [`parse_org_groups`]) and
@@ -39,6 +38,7 @@ fn cfg() -> GitHubConfig {
         token_base: default_token_base(),
         fetch_orgs: true,
         ca_cert_pem: None,
+        client_secret: None,
     }
 }
 
@@ -73,7 +73,7 @@ fn build_github_authorize_url_has_state_scope_no_secret() {
     );
 }
 
-/// The token-exchange hop: POST to the token endpoint, the `client_secret` an EMPTY placeholder
+/// The token-exchange hop: POST to the token endpoint, the secret field named for the driver
 #[test]
 fn the_token_exchange_hop_names_the_secret_field_and_leaves_it_empty() {
     let hop = build_token_exchange(
@@ -84,7 +84,7 @@ fn the_token_exchange_hop_names_the_secret_field_and_leaves_it_empty() {
     );
     assert_eq!(hop.method, "POST");
     assert_eq!(hop.url, "https://github.com/login/oauth/access_token");
-    assert_eq!(hop.secret_form_field.as_deref(), Some("client_secret"));
+    assert_eq!(hop.secret_form_field, Some("client_secret"));
     let form: std::collections::HashMap<_, _> = hop.form.iter().cloned().collect();
     assert_eq!(
         form.get("client_id").map(String::as_str),
@@ -99,7 +99,11 @@ fn the_token_exchange_hop_names_the_secret_field_and_leaves_it_empty() {
         form.get("code_verifier").map(String::as_str),
         Some("verifier")
     );
-    assert_eq!(form.get("client_secret").map(String::as_str), Some(""));
+    assert_eq!(
+        form.get("client_secret"),
+        None,
+        "the secret is the driver's, never the step machine's"
+    );
 }
 
 /// The `/user` hop carries the public User-Agent + Accept headers, no form, no secret field: the
@@ -117,7 +121,7 @@ fn the_userinfo_hop_carries_the_public_headers_and_no_bearer() {
     assert!(hop
         .headers
         .iter()
-        .any(|(k, v)| k == "User-Agent" && v == "busbar"));
+        .any(|(k, v)| *k == "user-agent" && *v == "busbar"));
     assert_eq!(hop.headers, userinfo_headers());
 }
 
@@ -171,8 +175,8 @@ fn ghes_base_urls_config() {
         authorize_base: "https://ghe.corp.example".to_string(),
         token_base: "https://ghe.corp.example".to_string(),
         fetch_orgs: true,
-
         ca_cert_pem: None,
+        client_secret: None,
     };
 
     let url = build_github_authorize_url(
