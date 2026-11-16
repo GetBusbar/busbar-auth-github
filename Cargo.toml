@@ -58,8 +58,8 @@ large_futures = "deny"
 
 [workspace.dependencies]
 foldhash = "0.2"
-busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar", rev = "24d1d396a4a1238e086289bdacb883b265e9d48e" }
-busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar", rev = "24d1d396a4a1238e086289bdacb883b265e9d48e" }
+busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar", rev = "8cd8ba2e213a7a67eb9af77ca893271d2dce91d6" }
+busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar", rev = "8cd8ba2e213a7a67eb9af77ca893271d2dce91d6" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
