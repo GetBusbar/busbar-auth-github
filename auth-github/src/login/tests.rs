@@ -195,7 +195,7 @@ fn the_ghes_bases_name_the_hops() {
     let l = login_with(
         r#"{"client_id":"c","api_base":"https://ghe.corp.example/api/v3","authorize_base":"https://ghe.corp.example","token_base":"https://ghe.corp.example"}"#,
     );
-    let (hops, _) = run(&l, vec![token(), reply(200, USER)]);
+    let (hops, _) = run(&l, vec![token(), reply(200, USER), reply(200, "[]")]);
     assert_eq!(
         hops[0].url,
         "https://ghe.corp.example/login/oauth/access_token"
@@ -303,6 +303,7 @@ fn a_form_encoded_token_response_is_accepted() {
         vec![
             reply(200, "access_token=synthetic_form&token_type=bearer"),
             reply(200, USER),
+            reply(200, "[]"),
         ],
     );
     assert_eq!(hops.len(), 3);
