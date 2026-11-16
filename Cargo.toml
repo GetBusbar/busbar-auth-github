@@ -58,8 +58,8 @@ large_futures = "deny"
 
 [workspace.dependencies]
 foldhash = "0.2"
-busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar", rev = "b85349f07cc2b9bcbd16f5484f1be5983fa968a1" }
-busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar", rev = "b85349f07cc2b9bcbd16f5484f1be5983fa968a1" }
+busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar", rev = "dc4c950e6912090ab820d3fe4a78bbfc54e70c8d" }
+busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar", rev = "dc4c950e6912090ab820d3fe4a78bbfc54e70c8d" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
@@ -181,4 +181,4 @@ olpc-cjson = { git = "https://github.com/MattJackson/olpc-cjson", rev = "0a96a65
 
 # core's busbar-crypto names its backend by the github URL at its own rev; resolve it to the pinned core tree.
 [patch."https://github.com/GetBusbar/busbar"]
-busbar-crypto-backend = { git = "https://github.com/GetBusbar/busbar.git", rev = "b85349f07cc2b9bcbd16f5484f1be5983fa968a1" }
+busbar-crypto-backend = { git = "https://github.com/GetBusbar/busbar.git", rev = "dc4c950e6912090ab820d3fe4a78bbfc54e70c8d" }
