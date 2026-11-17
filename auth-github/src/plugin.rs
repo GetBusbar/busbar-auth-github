@@ -372,3 +372,6 @@ impl Auth for Github {
 }
 
 busbar_plugin_abi::plugin!(Auth, Github, former_names: "github,busbar-auth-github-plugin");
+
+#[cfg(test)]
+mod tests;
