@@ -25,11 +25,11 @@ use busbar_plugin_abi::need::need::NeedErr;
 use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+use busbar_plugin_abi::secure::SecureVec;
 use busbar_plugin_abi::Auth;
 
 use crate::login::{Answer, Done, Flow, GithubLogin, ReplyFields, Step, Why, MAX_HOP_REPLY_BYTES};
-use crate::wipe::Wiped;
-use crate::{orgs_endpoint, settings, token_endpoint, user_endpoint, HopSpec};
+use crate::{form_decode, orgs_endpoint, settings, token_endpoint, user_endpoint, HopSpec};
 
 /// The settings document's JSON Schema (it covers every shape `check` accepts; the secret and trust positions
 /// are the binder's `{"$secret": n}` / `{"$trust": n}` objects).
@@ -85,12 +85,12 @@ impl Open for Github {
 /// `L_STATE`) are skipped.
 #[derive(Default)]
 struct Inputs {
-    redirect_uri: Option<String>,
-    state_key: Option<String>,
-    code_challenge: Option<String>,
-    callback_query: Option<String>,
-    code_verifier: Option<String>,
-    scope: Option<String>,
+    redirect_uri: Option<SecureVec>,
+    state_key: Option<SecureVec>,
+    code_challenge: Option<SecureVec>,
+    callback_query: Option<SecureVec>,
+    code_verifier: Option<SecureVec>,
+    scope: Option<SecureVec>,
     connect: bool,
 }
 
@@ -112,23 +112,91 @@ fn read_inputs(bytes: &[u8]) -> Result<Inputs, Fail> {
             }
             _ => continue,
         };
-        *slot = Some(rec.text()?.to_owned());
+        *slot = Some(SecureVec::from(rec.text()?.as_bytes()));
     }
     Ok(inputs)
 }
 
 /// The callback's `code`, and whether the provider answered an `error` instead.
-fn callback_code(query: &str) -> (Option<String>, bool) {
+fn callback_code(query: &str) -> (Option<SecureVec>, bool) {
     let mut code = None;
     let mut error = false;
-    for (name, value) in url::form_urlencoded::parse(query.trim_start_matches('?').as_bytes()) {
-        match name.as_ref() {
-            "code" if code.is_none() => code = Some(value.into_owned()),
-            "error" => error = true,
+    for pair in query.trim_start_matches('?').split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let name = form_decode(name);
+        match name.as_slice() {
+            b"code" if code.is_none() => {
+                let decoded = form_decode(value);
+                // The previous URL decoder replaces malformed UTF-8. Append borrowed valid runs and
+                // replacement characters directly into custody, without a lossy String allocation.
+                let mut rest = decoded.as_slice();
+                let mut text = SecureVec::new();
+                while !rest.is_empty() {
+                    match std::str::from_utf8(rest) {
+                        Ok(_) => {
+                            text.extend_from_slice(rest);
+                            break;
+                        }
+                        Err(error) => {
+                            text.extend_from_slice(&rest[..error.valid_up_to()]);
+                            text.extend_from_slice("\u{fffd}".as_bytes());
+                            let skipped = error
+                                .error_len()
+                                .unwrap_or(rest.len() - error.valid_up_to());
+                            rest = &rest[error.valid_up_to() + skipped..];
+                        }
+                    }
+                }
+                code = Some(text);
+            }
+            b"error" => error = true,
             _ => {}
         }
     }
     (code, error)
+}
+
+/// Text already validated at the record boundary or decoded with the URL replacement rules.
+fn text(bytes: &SecureVec) -> &str {
+    std::str::from_utf8(bytes.as_slice()).unwrap_or("")
+}
+
+/// The token hop's form, encoded by the same URL codec directly into shared byte custody.
+fn token_form(hop: &HopSpec, secret: Option<&[u8]>) -> Result<SecureVec, Fail> {
+    let mut body = SecureVec::new();
+    if hop.form.is_empty() {
+        return Ok(body);
+    }
+    let secret = match (hop.secret_form_field, secret) {
+        (Some(field), Some(secret)) => {
+            std::str::from_utf8(secret).map_err(|_| {
+                Fail::refused_because(
+                    refused::R_CONFIG,
+                    "settings.client_secret: the secret is not UTF-8 text",
+                )
+            })?;
+            Some((field, secret))
+        }
+        _ => None,
+    };
+    for (name, value) in hop
+        .form
+        .iter()
+        .map(|(n, v)| (n.as_str(), v.as_slice()))
+        .chain(secret)
+    {
+        if !body.is_empty() {
+            body.extend_from_slice(b"&");
+        }
+        for part in url::form_urlencoded::byte_serialize(name.as_bytes()) {
+            body.extend_from_slice(part.as_bytes());
+        }
+        body.extend_from_slice(b"=");
+        for part in url::form_urlencoded::byte_serialize(value) {
+            body.extend_from_slice(part.as_bytes());
+        }
+    }
+    Ok(body)
 }
 
 /// A failed or declined login as the answer core reads (IF §8.3 login outcomes).
@@ -210,33 +278,20 @@ impl Github {
             .map_or(TrustHandle::NONE, |t| TrustHandle(t.n))
     }
 
-    /// Send one hop as a FETCH and read its reply. The form (it carries the client secret) is wiped as the reply
-    /// comes back; so is the `Authorization` value.
+    /// Send one hop as a FETCH. Form and Authorization owners wipe on return, refusal or cancellation.
     async fn send(
         &self,
         hop: &HopSpec,
-        bearer: Option<&Wiped>,
+        bearer: Option<&SecureVec>,
         secret: Option<&[u8]>,
     ) -> Result<Answer, Fail> {
-        use zeroize::Zeroize;
-        let mut body = String::new();
-        if !hop.form.is_empty() {
-            let mut form = url::form_urlencoded::Serializer::new(String::new());
-            for (name, value) in &hop.form {
-                form.append_pair(name, value);
-            }
-            if let (Some(field), Some(secret)) = (hop.secret_form_field, secret) {
-                let Ok(secret) = std::str::from_utf8(secret) else {
-                    return Err(Fail::refused_because(
-                        refused::R_CONFIG,
-                        "settings.client_secret: the secret is not UTF-8 text",
-                    ));
-                };
-                form.append_pair(field, secret);
-            }
-            body = form.finish();
-        }
-        let auth = bearer.map(|token| token.prefixed(b"Bearer "));
+        let body = token_form(hop, secret)?;
+        let auth = bearer.map(|token| {
+            let mut auth = SecureVec::new();
+            auth.extend_from_slice(b"Bearer ");
+            auth.extend_from_slice(token.as_slice());
+            auth
+        });
         if auth
             .as_ref()
             .is_some_and(|a| a.as_slice().iter().any(u8::is_ascii_control))
@@ -258,15 +313,13 @@ impl Github {
             method: hop.method,
             url: &hop.url,
             headers: &headers,
-            body: body.as_bytes(),
+            body: body.as_slice(),
             max_body: MAX_HOP_REPLY_BYTES as u64,
             trust: self.trust(),
             cert: None,
             egress: egress::DEFAULT,
         };
-        let fetched = needs::fetch(&request).await;
-        body.zeroize();
-        let fetched = fetched.map_err(fetch_failed)?;
+        let fetched = needs::fetch(&request).await.map_err(fetch_failed)?;
         Ok(Answer {
             status: fetched.status,
             fields: ReplyFields::kept(
@@ -275,7 +328,7 @@ impl Github {
                     .iter()
                     .map(|(name, value)| (name.as_str(), value.as_slice())),
             ),
-            body: Wiped::new(fetched.body),
+            body: fetched.body,
         })
     }
 
@@ -284,7 +337,8 @@ impl Github {
         let login = &self.login;
         let (code, provider_error) = inputs
             .callback_query
-            .as_deref()
+            .as_ref()
+            .map(text)
             .map_or((None, false), callback_code);
         if code.is_none() && provider_error {
             return ended(
@@ -295,9 +349,9 @@ impl Github {
             );
         }
         let mut flow: Flow = login.start(
-            code.as_deref(),
-            inputs.redirect_uri.as_deref(),
-            inputs.code_verifier.as_deref(),
+            code.as_ref().map(text),
+            inputs.redirect_uri.as_ref().map(text),
+            inputs.code_verifier.as_ref().map(text),
         );
         // The client secret is asked of custody once, after the callback is known to carry a code.
         let secret = match login.cfg.client_secret {
@@ -312,8 +366,6 @@ impl Github {
                     let sent = self
                         .send(&hop, login.bearer(&flow), secret.as_deref().map(|s| &s[..]))
                         .await;
-                    let mut hop = hop;
-                    crate::login::wipe_hop(&mut hop);
                     match sent {
                         Ok(a) => answer = Some(a),
                         Err(fail) => {
@@ -340,16 +392,16 @@ impl Auth for Github {
                     return Err(Fail::unsupported());
                 }
                 let (Some(redirect_uri), Some(state_key), Some(challenge)) = (
-                    inputs.redirect_uri.as_deref(),
-                    inputs.state_key.as_deref(),
-                    inputs.code_challenge.as_deref(),
+                    inputs.redirect_uri.as_ref().map(text),
+                    inputs.state_key.as_ref().map(text),
+                    inputs.code_challenge.as_ref().map(text),
                 ) else {
                     return Err(Fail::refused_because(
                         refused::R_INVALID,
                         "begin: redirect_uri, state key and code challenge are required",
                     ));
                 };
-                let scopes = inputs.scope.as_deref().unwrap_or("").split(' ');
+                let scopes = inputs.scope.as_ref().map(text).unwrap_or("").split(' ');
                 let url = self
                     .login
                     .begin_login(redirect_uri, state_key, challenge, scopes);

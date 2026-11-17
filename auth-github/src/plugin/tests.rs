@@ -11,7 +11,8 @@ fn hop(code: &str, verifier: &str) -> HopSpec {
 
 #[test]
 fn token_form_is_guarded_and_matches_the_existing_url_encoder() {
-    for value in ["plain", "a +%&=\r\n", "雪☃", ""] {
+    let large = "a +%".repeat(4096);
+    for value in ["plain", "a +%&=\r\n", "雪☃", "", large.as_str()] {
         let hop = hop(value, value);
         let body: SecureVec = token_form(&hop, Some(value.as_bytes())).expect("form");
         let mut expected = url::form_urlencoded::Serializer::new(String::new());
@@ -71,7 +72,7 @@ fn callback_decoding_preserves_url_lossy_utf8_and_first_code_rules() {
 }
 
 #[test]
-fn pending_hop_uses_the_shared_drop_guard() {
+fn hop_fields_implement_shared_zeroize_on_drop() {
     fn wipes_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
     let hop = hop("callback-code", "pkce-verifier");
     for (_, value) in &hop.form {

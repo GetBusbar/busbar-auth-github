@@ -32,13 +32,12 @@
 pub(crate) mod login;
 pub(crate) mod plugin;
 pub(crate) mod settings;
-pub(crate) mod wipe;
 
+use busbar_plugin_abi::secure::SecureVec;
 use serde::Deserialize;
 use sonic_rs::JsonValueTrait;
 
 pub use plugin::PLUGIN;
-use wipe::Wiped;
 
 /// The default OAuth scopes requested: `read:org` (to enumerate the caller's org memberships → groups)
 /// and `read:user` (the profile `/user` read). Operators can override via `scopes`; the login asks for the
@@ -126,14 +125,14 @@ pub(crate) struct GitHubConfig {
 
 /// One GitHub hop as the step machine describes it: method, absolute URL, the form fields and the public
 /// headers. The client secret is NOT in `form`: `secret_form_field` names the field the driver fills.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct HopSpec {
     /// `GET` or `POST`.
     pub method: &'static str,
     /// The absolute URL.
     pub url: String,
     /// The `application/x-www-form-urlencoded` fields (empty for a GET).
-    pub form: Vec<(String, String)>,
+    pub form: Vec<(String, SecureVec)>,
     /// The form field the client secret is written into, when there is one.
     pub secret_form_field: Option<&'static str>,
     /// The public request headers (lowercase names).
@@ -374,10 +373,19 @@ pub(crate) fn build_token_exchange(
         method: "POST",
         url: token_endpoint(cfg),
         form: vec![
-            ("client_id".to_string(), cfg.client_id.clone()),
-            ("code".to_string(), code.to_string()),
-            ("redirect_uri".to_string(), redirect_uri.to_string()),
-            ("code_verifier".to_string(), code_verifier.to_string()),
+            (
+                "client_id".to_string(),
+                SecureVec::from(cfg.client_id.as_bytes()),
+            ),
+            ("code".to_string(), SecureVec::from(code.as_bytes())),
+            (
+                "redirect_uri".to_string(),
+                SecureVec::from(redirect_uri.as_bytes()),
+            ),
+            (
+                "code_verifier".to_string(),
+                SecureVec::from(code_verifier.as_bytes()),
+            ),
         ],
         secret_form_field: Some("client_secret"),
         headers: vec![("accept", "application/json")],
@@ -539,7 +547,7 @@ struct TokenWire {
 /// A `token_type` other than `bearer` (ASCII case-insensitive) is a token this plugin does not
 /// understand and so never presents (RFC 6749 §7.1): `None`. An absent `token_type` keeps GitHub's
 /// bearer meaning.
-pub(crate) fn parse_access_token(body: &str) -> Option<Wiped> {
+pub(crate) fn parse_access_token(body: &str) -> Option<SecureVec> {
     let trimmed = body.trim();
     if trimmed.starts_with('[') {
         return None;
@@ -556,7 +564,7 @@ pub(crate) fn parse_access_token(body: &str) -> Option<Wiped> {
         return wire
             .access_token
             .filter(|t| !t.is_empty())
-            .map(|token| Wiped::new(token.into_bytes()));
+            .map(|token| SecureVec::from(token.into_bytes()));
     }
     let mut token = None;
     for pair in trimmed.split('&') {
@@ -581,14 +589,14 @@ pub(crate) fn parse_access_token(body: &str) -> Option<Wiped> {
 /// Minimal `application/x-www-form-urlencoded` value decode (`+` → space, `%XX` → byte), into a
 /// buffer wiped on drop, sized once so no growth leaves a copy behind. Sufficient for a GitHub
 /// access token / scope value; not a general-purpose decoder.
-pub(crate) fn form_decode(s: &str) -> Wiped {
+pub(crate) fn form_decode(s: &str) -> SecureVec {
     let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut out = SecureVec::with_capacity(bytes.len()).expect("form decode allocation");
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
             b'+' => {
-                out.push(b' ');
+                out.push(b' ').expect("preallocated form decode");
                 i += 1;
             }
             b'%' if i + 2 < bytes.len() => {
@@ -596,22 +604,23 @@ pub(crate) fn form_decode(s: &str) -> Wiped {
                 let lo = (bytes[i + 2] as char).to_digit(16);
                 match (hi, lo) {
                     (Some(h), Some(l)) => {
-                        out.push((h * 16 + l) as u8);
+                        out.push((h * 16 + l) as u8)
+                            .expect("preallocated form decode");
                         i += 3;
                     }
                     _ => {
-                        out.push(bytes[i]);
+                        out.push(bytes[i]).expect("preallocated form decode");
                         i += 1;
                     }
                 }
             }
             b => {
-                out.push(b);
+                out.push(b).expect("preallocated form decode");
                 i += 1;
             }
         }
     }
-    Wiped::new(out)
+    out
 }
 
 /// The most bytes a GitHub login (a user's or an org's) may hold here; GitHub's own limit is 39 (an
