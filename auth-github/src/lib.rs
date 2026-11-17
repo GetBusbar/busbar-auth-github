@@ -530,9 +530,11 @@ pub(crate) struct GhUser {
 
 /// The `error` member of a token reply, and the two the token read takes.
 #[derive(Deserialize)]
-struct TokenWire {
-    access_token: Option<String>,
-    token_type: Option<String>,
+struct TokenWire<'a> {
+    #[serde(borrow)]
+    access_token: Option<&'a str>,
+    #[serde(borrow)]
+    token_type: Option<&'a str>,
 }
 
 /// Parse the access token out of a token-endpoint response body, accepting BOTH the JSON shape
@@ -553,10 +555,11 @@ pub(crate) fn parse_access_token(body: &str) -> Option<SecureVec> {
         return None;
     }
     if trimmed.starts_with('{') {
-        let wire: TokenWire = sonic_rs::from_str(trimmed).ok()?;
+        let mut decoded = SecureVec::zeroed(trimmed.len());
+        let wire: TokenWire<'_> =
+            sonic_rs::from_slice_borrowed(trimmed.as_bytes(), &mut decoded).ok()?;
         if wire
             .token_type
-            .as_deref()
             .is_some_and(|t| !t.eq_ignore_ascii_case("bearer"))
         {
             return None;
@@ -564,7 +567,7 @@ pub(crate) fn parse_access_token(body: &str) -> Option<SecureVec> {
         return wire
             .access_token
             .filter(|t| !t.is_empty())
-            .map(|token| SecureVec::from(token.into_bytes()));
+            .map(|token| SecureVec::from(token.as_bytes()));
     }
     let mut token = None;
     for pair in trimmed.split('&') {
@@ -846,3 +849,6 @@ pub(crate) fn build_principal(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod credential_custody;

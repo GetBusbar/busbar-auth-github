@@ -224,11 +224,13 @@ version = "1.6.0"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
+ "busbar-plugin-test",
  "httpdate",
  "jsonschema",
  "serde",
  "serde_json",
  "sonic-rs",
+ "tikv-jemallocator",
  "url",
  "zeroize",
 ]
@@ -245,7 +247,7 @@ dependencies = [
 [[package]]
 name = "busbar-contract"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=768f90fb71e8f3b783fa75bf718e1238775a94c7#768f90fb71e8f3b783fa75bf718e1238775a94c7"
+source = "git+https://github.com/GetBusbar/busbar?rev=02c233c5365c383498b391c9b3979ed12021e3c5#02c233c5365c383498b391c9b3979ed12021e3c5"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -282,7 +284,7 @@ dependencies = [
 [[package]]
 name = "busbar-crypto"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=768f90fb71e8f3b783fa75bf718e1238775a94c7#768f90fb71e8f3b783fa75bf718e1238775a94c7"
+source = "git+https://github.com/GetBusbar/busbar?rev=02c233c5365c383498b391c9b3979ed12021e3c5#02c233c5365c383498b391c9b3979ed12021e3c5"
 dependencies = [
  "busbar-crypto-backend",
  "dimpl",
@@ -295,7 +297,7 @@ dependencies = [
 [[package]]
 name = "busbar-crypto-backend"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar.git?rev=768f90fb71e8f3b783fa75bf718e1238775a94c7#768f90fb71e8f3b783fa75bf718e1238775a94c7"
+source = "git+https://github.com/GetBusbar/busbar.git?rev=02c233c5365c383498b391c9b3979ed12021e3c5#02c233c5365c383498b391c9b3979ed12021e3c5"
 dependencies = [
  "aws-lc-rs",
  "curve25519-dalek",
@@ -310,7 +312,7 @@ dependencies = [
 [[package]]
 name = "busbar-ffi"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=768f90fb71e8f3b783fa75bf718e1238775a94c7#768f90fb71e8f3b783fa75bf718e1238775a94c7"
+source = "git+https://github.com/GetBusbar/busbar?rev=02c233c5365c383498b391c9b3979ed12021e3c5#02c233c5365c383498b391c9b3979ed12021e3c5"
 dependencies = [
  "libloading",
  "loom",
@@ -321,7 +323,7 @@ dependencies = [
 [[package]]
 name = "busbar-plugin-abi"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=768f90fb71e8f3b783fa75bf718e1238775a94c7#768f90fb71e8f3b783fa75bf718e1238775a94c7"
+source = "git+https://github.com/GetBusbar/busbar?rev=02c233c5365c383498b391c9b3979ed12021e3c5#02c233c5365c383498b391c9b3979ed12021e3c5"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -339,7 +341,7 @@ dependencies = [
 [[package]]
 name = "busbar-plugin-loader"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=768f90fb71e8f3b783fa75bf718e1238775a94c7#768f90fb71e8f3b783fa75bf718e1238775a94c7"
+source = "git+https://github.com/GetBusbar/busbar?rev=02c233c5365c383498b391c9b3979ed12021e3c5#02c233c5365c383498b391c9b3979ed12021e3c5"
 dependencies = [
  "arc-swap",
  "busbar-contract",
@@ -367,7 +369,7 @@ dependencies = [
 [[package]]
 name = "busbar-plugin-test"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=768f90fb71e8f3b783fa75bf718e1238775a94c7#768f90fb71e8f3b783fa75bf718e1238775a94c7"
+source = "git+https://github.com/GetBusbar/busbar?rev=02c233c5365c383498b391c9b3979ed12021e3c5#02c233c5365c383498b391c9b3979ed12021e3c5"
 dependencies = [
  "busbar-contract",
  "busbar-plugin-abi",
@@ -381,7 +383,7 @@ dependencies = [
 [[package]]
 name = "busbar-ports"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=768f90fb71e8f3b783fa75bf718e1238775a94c7#768f90fb71e8f3b783fa75bf718e1238775a94c7"
+source = "git+https://github.com/GetBusbar/busbar?rev=02c233c5365c383498b391c9b3979ed12021e3c5#02c233c5365c383498b391c9b3979ed12021e3c5"
 dependencies = [
  "busbar-contract",
  "busbar-plugin-abi",
@@ -391,7 +393,7 @@ dependencies = [
 [[package]]
 name = "busbar-secure"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=768f90fb71e8f3b783fa75bf718e1238775a94c7#768f90fb71e8f3b783fa75bf718e1238775a94c7"
+source = "git+https://github.com/GetBusbar/busbar?rev=02c233c5365c383498b391c9b3979ed12021e3c5#02c233c5365c383498b391c9b3979ed12021e3c5"
 dependencies = [
  "zeroize",
 ]
@@ -1878,7 +1880,7 @@ checksum = "ba467056f1b547ed52077911161fc86985becbc60e8e1857c8a144dab0def891"
 [[package]]
 name = "sonic-number"
 version = "0.1.3"
-source = "git+https://github.com/MattJackson/sonic-rs?rev=10b80cdcbfb07c0edc6535df28f7b248dc4f5223#10b80cdcbfb07c0edc6535df28f7b248dc4f5223"
+source = "git+https://github.com/MattJackson/sonic-rs?rev=f28e8916d67f17931708430348341254a113b0c8#f28e8916d67f17931708430348341254a113b0c8"
 dependencies = [
  "cfg-if",
 ]
@@ -1886,7 +1888,7 @@ dependencies = [
 [[package]]
 name = "sonic-rs"
 version = "0.5.11"
-source = "git+https://github.com/MattJackson/sonic-rs?rev=10b80cdcbfb07c0edc6535df28f7b248dc4f5223#10b80cdcbfb07c0edc6535df28f7b248dc4f5223"
+source = "git+https://github.com/MattJackson/sonic-rs?rev=f28e8916d67f17931708430348341254a113b0c8#f28e8916d67f17931708430348341254a113b0c8"
 dependencies = [
  "ahash",
  "bumpalo",
@@ -1906,7 +1908,7 @@ dependencies = [
 [[package]]
 name = "sonic-simd"
 version = "0.1.4"
-source = "git+https://github.com/MattJackson/sonic-rs?rev=10b80cdcbfb07c0edc6535df28f7b248dc4f5223#10b80cdcbfb07c0edc6535df28f7b248dc4f5223"
+source = "git+https://github.com/MattJackson/sonic-rs?rev=f28e8916d67f17931708430348341254a113b0c8#f28e8916d67f17931708430348341254a113b0c8"
 dependencies = [
  "cfg-if",
 ]
@@ -2021,6 +2023,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "tikv-jemalloc-sys"
+version = "0.6.1+5.3.0-1-ge13ca993e8ccb9ba9847cc330696e02839f328f7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd8aa5b2ab86a2cefa406d889139c162cbb230092f7d1d7cbc1716405d852a3b"
+dependencies = [
+ "cc",
+ "libc",
+]
+
+[[package]]
+name = "tikv-jemallocator"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0359b4327f954e0567e69fb191cf1436617748813819c94b8cd4a431422d053a"
+dependencies = [
+ "libc",
+ "tikv-jemalloc-sys",
 ]
 
 [[package]]

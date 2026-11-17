@@ -22,7 +22,6 @@
 //! status is the IdP not answering: an outage, carrying the IdP's retry hint (`retry-after` seconds or
 //! HTTP-date, or the seconds to `x-ratelimit-reset`) when it gave one.
 
-use std::borrow::Cow;
 use std::time::UNIX_EPOCH;
 
 use busbar_plugin_abi::secure::SecureVec;
@@ -550,7 +549,7 @@ fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str, now_s
             } else {
                 None
             };
-            let code = code.as_deref().map(loggable);
+            let code = code.as_ref().map(|code| loggable(error_text(code)));
             if let Some(code) = code.filter(|code| OPERATOR_TOKEN_ERRORS.contains(code)) {
                 return outage(
                     None,
@@ -603,18 +602,20 @@ fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str, now_s
 
 /// GitHub's `error` code from a token response body (JSON `error` or form `error=`), if any. Only the `error`
 /// member is read: the access token beside it is never copied.
-fn github_error(body: &str) -> Option<Cow<'_, str>> {
+fn github_error(body: &str) -> Option<SecureVec> {
     /// The `error` member alone; every other member is ignored unread.
     #[derive(Deserialize)]
-    struct ErrorMember {
-        error: Option<String>,
+    struct ErrorMember<'a> {
+        #[serde(borrow)]
+        error: Option<&'a str>,
     }
     let trimmed = body.trim();
     if trimmed.starts_with('{') {
-        return sonic_rs::from_str::<ErrorMember>(trimmed)
+        let mut decoded = SecureVec::zeroed(trimmed.len());
+        return sonic_rs::from_slice_borrowed::<ErrorMember<'_>>(trimmed.as_bytes(), &mut decoded)
             .ok()?
             .error
-            .map(Cow::Owned);
+            .map(|error| SecureVec::from(error.as_bytes()));
     }
     if trimmed.starts_with('[') {
         return None;
@@ -622,17 +623,12 @@ fn github_error(body: &str) -> Option<Cow<'_, str>> {
     trimmed
         .split('&')
         .find_map(|p| p.strip_prefix("error="))
-        .map(|v| {
-            if !v.contains(['+', '%']) {
-                return Cow::Borrowed(v);
-            }
-            // Decoded bytes that are not UTF-8 are no loggable code (`loggable` prints them as
-            // unrecognised, as it does the U+FFFD they would read as).
-            match String::from_utf8(form_decode(v).as_slice().to_vec()) {
-                Ok(code) => Cow::Owned(code),
-                Err(_) => Cow::Borrowed("\u{fffd}"),
-            }
-        })
+        .map(form_decode)
+}
+
+/// Invalid UTF-8 error bytes keep the prior unrecognised-code outcome without a String copy.
+fn error_text(code: &SecureVec) -> &str {
+    std::str::from_utf8(code.as_slice()).unwrap_or("\u{fffd}")
 }
 
 /// The RFC 6749 §5.2 error codes a `400`/`401` token answer declines the sign-in with.
@@ -667,7 +663,7 @@ fn token_refusal(body: &str) -> Turn {
                 .to_string(),
         );
     };
-    let code = loggable(&code);
+    let code = loggable(error_text(&code));
     if USER_TOKEN_ERRORS.contains(&code) {
         return Turn::Decline(Why(format!(
             "declined, the token endpoint refused the code (error {code})"
