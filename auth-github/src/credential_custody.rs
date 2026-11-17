@@ -97,7 +97,9 @@ fn real_token_decoder_wipes_escaped_success_and_refusal_scratch() {
         let proof = WipeProof::new_text();
         let token = text_canary(&proof);
         let mut document = SecureVec::new();
-        document.extend_from_slice(br#"{"access_token":""#);
+        document.extend_from_slice(br#"{"ignored":""#);
+        document.extend_from_slice(&token);
+        document.extend_from_slice(br#"","access_token":""#);
         for byte in token.as_slice() {
             write!(&mut document, "\\u{byte:04x}").expect("guarded escaped fixture");
         }
@@ -171,9 +173,12 @@ fn cancelling_actual_github_token_fetch_wipes_callback_and_form_owners() {
                 stack: Default::default(),
             },
             LoginIn::Complete {
-                query: std::str::from_utf8(&query).expect("ASCII callback"),
+                callback_query: std::str::from_utf8(&query).expect("ASCII callback"),
+                state: &[],
                 redirect_uri: "https://client.example/callback",
                 code_verifier: std::str::from_utf8(&secret).expect("ASCII verifier"),
+                nonce: "",
+                connect: None,
             },
         ),
     );

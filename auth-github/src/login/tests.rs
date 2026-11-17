@@ -536,3 +536,36 @@ fn the_hop_form_is_wiped_by_wipe_hop() {
         .iter()
         .all(|(_, v)| v.as_slice().iter().all(|b| *b == 0)));
 }
+
+#[test]
+fn guarded_token_errors_preserve_the_previous_typed_and_form_shapes() {
+    #[derive(Deserialize)]
+    struct PreviousError {
+        error: Option<String>,
+    }
+    for body in [
+        r#"{}"#,
+        r#"{"error":null}"#,
+        r#"{"error":""}"#,
+        r#"{"error":"invalid_\u0067rant"}"#,
+        r#"{"error":null,"error":"invalid_grant"}"#,
+        r#"{"error":"invalid_grant","e\u0072ror":"invalid_client"}"#,
+        r#"{"error":"invalid_grant","ignored":"bad\q"}"#,
+        r#"{"error":"invalid_grant"} trailing"#,
+    ] {
+        let expected = sonic_rs::from_str::<PreviousError>(body)
+            .ok()
+            .and_then(|v| v.error);
+        let got = github_error(body);
+        assert_eq!(got.as_ref().map(error_text), expected.as_deref());
+    }
+    for (body, expected) in [
+        ("error=invalid%5Fgrant", "invalid_grant"),
+        ("error=invalid+grant", "invalid grant"),
+        ("error=%FF", "\u{fffd}"),
+        ("error=%GG&error=ignored", "%GG"),
+    ] {
+        let got = github_error(body).expect("error field");
+        assert_eq!(error_text(&got), expected);
+    }
+}
