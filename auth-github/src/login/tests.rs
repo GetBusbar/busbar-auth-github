@@ -26,7 +26,7 @@ fn reply(status: u16, body: &str) -> Answer {
     Answer {
         status,
         fields: ReplyFields::default(),
-        body: Wiped::new(body.as_bytes().to_vec()),
+        body: SecureVec::from(body.as_bytes()),
     }
 }
 
@@ -34,7 +34,7 @@ fn reply_with(status: u16, fields: &[(&str, &str)], body: &str) -> Answer {
     Answer {
         status,
         fields: ReplyFields::kept(fields.iter().map(|(n, v)| (*n, v.as_bytes()))),
-        body: Wiped::new(body.as_bytes().to_vec()),
+        body: SecureVec::from(body.as_bytes()),
     }
 }
 
@@ -148,7 +148,7 @@ fn the_token_exchange_carries_the_callback_and_names_the_secret_field() {
         hop.form
             .iter()
             .find(|(n, _)| n == name)
-            .map(|(_, v)| v.as_str())
+            .map(|(_, v)| std::str::from_utf8(v.as_slice()).expect("form text"))
     };
     assert_eq!(field("code"), Some("authcode"));
     assert_eq!(field("redirect_uri"), Some(REDIRECT));
@@ -167,7 +167,7 @@ fn the_rest_hops_present_the_bearer_the_token_step_gave_and_no_other() {
     let hop = send(l.advance(&mut flow, Some(token()), 1_000));
     assert_eq!(hop.url, "https://api.github.com/user");
     assert_eq!(
-        l.bearer(&flow).map(Wiped::as_slice),
+        l.bearer(&flow).map(SecureVec::as_slice),
         Some(&b"synthetic_tok"[..])
     );
     // A poisoned org list cannot swap the token mid-flow.
@@ -531,5 +531,8 @@ fn the_hop_form_is_wiped_by_wipe_hop() {
     let l = login();
     let (_, mut hop) = started(&l);
     wipe_hop(&mut hop);
-    assert!(hop.form.iter().all(|(_, v)| v.bytes().all(|b| b == 0)));
+    assert!(hop
+        .form
+        .iter()
+        .all(|(_, v)| v.as_slice().iter().all(|b| *b == 0)));
 }

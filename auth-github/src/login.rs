@@ -25,10 +25,9 @@
 use std::borrow::Cow;
 use std::time::UNIX_EPOCH;
 
+use busbar_plugin_abi::secure::SecureVec;
 use serde::Deserialize;
-use zeroize::Zeroize;
 
-use crate::wipe::Wiped;
 use crate::{
     build_github_authorize_url, build_orgs_get, build_orgs_page_get, build_principal,
     build_token_exchange, build_userinfo_get, form_decode, parse_access_token,
@@ -113,7 +112,7 @@ pub(crate) struct Answer {
     /// The header fields the step machine reads.
     pub fields: ReplyFields,
     /// The body bytes, wiped on drop: the token response carries the access token.
-    pub body: Wiped,
+    pub body: SecureVec,
 }
 
 /// Why an outcome is what it is: the line the driver logs (info for a decline, warn for an outage).
@@ -155,7 +154,7 @@ pub(crate) enum Step {
 /// The state kept per flow between hops, owned by the flow.
 #[derive(Default)]
 struct FlowState {
-    access_token: Option<Wiped>,
+    access_token: Option<SecureVec>,
     user: Option<GhUser>,
     /// The org groups the pages read so far gave.
     orgs: Vec<u64>,
@@ -170,19 +169,10 @@ struct FlowState {
 /// One login in flight: the callback's first hop until it is sent, the step machine's state, the hops sent.
 pub(crate) struct Flow {
     /// The token exchange the callback's code, redirect URI and verifier make, until the first step takes it
-    /// (`None` when one of them was absent or empty). Its values are wiped once it is taken.
+    /// (`None` when one of them was absent or empty). Its guarded values also wipe if never taken.
     first: Option<HopSpec>,
     state: FlowState,
     turns: usize,
-}
-
-impl Drop for Flow {
-    /// A first hop never taken (the flow dropped before its first step) still wipes its code and verifier.
-    fn drop(&mut self) {
-        if let Some(hop) = &mut self.first {
-            wipe_hop(hop);
-        }
-    }
 }
 
 /// The GitHub login: the settings and the identity domain they name.
@@ -245,9 +235,8 @@ impl GithubLogin {
             None => None,
         };
         match self.step(flow, answered, now_s) {
-            Turn::Exchange(mut hop) => {
+            Turn::Exchange(hop) => {
                 if flow.turns >= MAX_HOPS {
-                    wipe_hop(&mut hop);
                     flow.state = FlowState::default();
                     return Step::Done(Done::Outage {
                         retry_after: None,
@@ -292,7 +281,7 @@ impl GithubLogin {
             };
             return Turn::Exchange(first);
         };
-        let body = body.text();
+        let body = std::str::from_utf8(body.as_slice()).unwrap_or("");
         let request_url = std::mem::take(&mut flow.state.sent_to);
 
         let hop = flow.state.hop;
@@ -387,7 +376,7 @@ impl GithubLogin {
     }
 
     /// The access token the hop about to be sent presents (an authenticated hop), if the flow holds one.
-    pub(crate) fn bearer<'f>(&self, flow: &'f Flow) -> Option<&'f Wiped> {
+    pub(crate) fn bearer<'f>(&self, flow: &'f Flow) -> Option<&'f SecureVec> {
         flow.state.access_token.as_ref()
     }
 }
@@ -698,10 +687,11 @@ fn token_refusal(body: &str) -> Turn {
     )
 }
 
-/// Wipe the described hop's values once it is sent: `HopSpec.form` carries the code and the verifier.
+/// Explicitly release a hop's guarded values for the existing wipe regression.
+#[cfg(test)]
 pub(crate) fn wipe_hop(hop: &mut HopSpec) {
     for (_, v) in &mut hop.form {
-        v.zeroize();
+        v.clear();
     }
 }
 

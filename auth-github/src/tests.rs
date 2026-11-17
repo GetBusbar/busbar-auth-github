@@ -6,7 +6,7 @@
 use super::*;
 
 /// Whether `token` holds exactly `want`.
-fn holds(token: Option<Wiped>, want: &str) -> bool {
+fn holds(token: Option<SecureVec>, want: &str) -> bool {
     token.is_some_and(|t| t.as_slice() == want.as_bytes())
 }
 
@@ -85,20 +85,23 @@ fn the_token_exchange_hop_names_the_secret_field_and_leaves_it_empty() {
     assert_eq!(hop.method, "POST");
     assert_eq!(hop.url, "https://github.com/login/oauth/access_token");
     assert_eq!(hop.secret_form_field, Some("client_secret"));
-    let form: std::collections::HashMap<_, _> = hop.form.iter().cloned().collect();
+    let form: std::collections::HashMap<_, _> = hop
+        .form
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str(),
+                std::str::from_utf8(value.as_slice()).expect("form text"),
+            )
+        })
+        .collect();
+    assert_eq!(form.get("client_id").copied(), Some("Iv1.client"));
+    assert_eq!(form.get("code").copied(), Some("authcode"));
     assert_eq!(
-        form.get("client_id").map(String::as_str),
-        Some("Iv1.client")
-    );
-    assert_eq!(form.get("code").map(String::as_str), Some("authcode"));
-    assert_eq!(
-        form.get("redirect_uri").map(String::as_str),
+        form.get("redirect_uri").copied(),
         Some("https://busbar.example/auth/token")
     );
-    assert_eq!(
-        form.get("code_verifier").map(String::as_str),
-        Some("verifier")
-    );
+    assert_eq!(form.get("code_verifier").copied(), Some("verifier"));
     assert_eq!(
         form.get("client_secret"),
         None,
