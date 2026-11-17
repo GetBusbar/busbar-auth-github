@@ -1,0 +1,3 @@
+[env]
+# Q24 canary tests must observe freed allocations before the allocator discards their pages.
+_RJEM_MALLOC_CONF = "dirty_decay_ms:-1,muzzy_decay_ms:-1"

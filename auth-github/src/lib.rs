@@ -846,3 +846,6 @@ pub(crate) fn build_principal(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod credential_custody;
