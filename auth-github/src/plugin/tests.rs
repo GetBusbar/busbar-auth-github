@@ -72,10 +72,12 @@ fn callback_decoding_preserves_url_lossy_utf8_and_first_code_rules() {
 }
 
 #[test]
-fn hop_fields_implement_shared_zeroize_on_drop() {
-    fn wipes_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+fn hop_fields_are_held_in_the_shared_secure_owner() {
+    // SecureVec is the ABI's one wipe-on-drop byte owner (busbar_plugin_abi::secure); every form
+    // value of an in-flight hop must be one.
+    fn shared_secure_owner(_: &SecureVec) {}
     let hop = hop("callback-code", "pkce-verifier");
     for (_, value) in &hop.form {
-        wipes_on_drop(value);
+        shared_secure_owner(value);
     }
 }

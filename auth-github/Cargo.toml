@@ -17,7 +17,6 @@ httpdate = { workspace = true }
 serde = { workspace = true }
 sonic-rs = { workspace = true }
 url = { workspace = true }
-zeroize = { workspace = true }
 
 [dev-dependencies]
 busbar-plugin-test = { workspace = true }
