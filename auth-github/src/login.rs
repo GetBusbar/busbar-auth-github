@@ -28,10 +28,9 @@ use busbar_plugin_abi::secure::SecureVec;
 use serde::Deserialize;
 
 use crate::{
-    build_github_authorize_url, build_orgs_get, build_orgs_page_get, build_principal,
-    build_token_exchange, build_userinfo_get, form_decode, parse_access_token,
-    parse_org_groups_into, parse_user, read_link, GhUser, GitHubConfig, HopSpec, IdentityDomain,
-    Principal,
+    build_principal, build_token_exchange, form_decode, orgs_endpoint, parse_access_token,
+    parse_org_groups_into, parse_user, read_link, rest_get, user_endpoint, GhUser, GitHubConfig,
+    HopSpec, IdentityDomain, Principal,
 };
 
 /// The most `/user/orgs` pages read per login (requests ask for [`crate::ORGS_PER_PAGE`] entries a
@@ -181,19 +180,9 @@ pub(crate) struct GithubLogin {
 }
 
 impl GithubLogin {
-    /// The GitHub authorize URL for a BEGIN.
-    pub(crate) fn begin_login<S: AsRef<str>>(
-        &self,
-        redirect_uri: &str,
-        state: &str,
-        code_challenge: &str,
-        scopes: impl IntoIterator<Item = S>,
-    ) -> String {
-        build_github_authorize_url(&self.cfg, redirect_uri, state, code_challenge, scopes)
-    }
-
-    /// A new GitHub callback flow. The nonce core minted is unused: GitHub identity comes from authenticated
-    /// REST /user, not an OIDC ID token.
+    /// A new GitHub callback flow. `code_verifier` is the PKCE verifier the plugin minted at BEGIN and read
+    /// back from STATE (never core's `L_CODE_VERIFIER`). The nonce core minted is unused: GitHub identity
+    /// comes from authenticated REST /user, not an OIDC ID token.
     pub(crate) fn start(
         &self,
         code: Option<&str>,
@@ -217,68 +206,50 @@ impl GithubLogin {
     /// Run the machine one turn: `answer` is the reply to the hop sent last (none before the first). `now_s` is
     /// the host's wall clock, read only to turn an absolute reset time into a retry hint.
     pub(crate) fn advance(&self, flow: &mut Flow, answer: Option<Answer>, now_s: u64) -> Step {
-        let answered = match answer {
-            Some(a) => {
-                if a.body.as_slice().len() > MAX_HOP_REPLY_BYTES {
-                    flow.state = FlowState::default();
-                    return Step::Done(Done::Outage {
-                        retry_after: None,
-                        status: Some(a.status),
-                        why: Why(format!(
-                            "a hop reply passed the {MAX_HOP_REPLY_BYTES}-byte cap"
-                        )),
-                    });
-                }
-                Some(a)
-            }
-            None => None,
+        let step = match answer {
+            Some(a) if a.body.as_slice().len() > MAX_HOP_REPLY_BYTES => outage(
+                None,
+                Some(a.status),
+                format!("a hop reply passed the {MAX_HOP_REPLY_BYTES}-byte cap"),
+            ),
+            answer => self.step(flow, answer, now_s),
         };
-        match self.step(flow, answered, now_s) {
-            Turn::Exchange(hop) => {
-                if flow.turns >= MAX_HOPS {
-                    flow.state = FlowState::default();
-                    return Step::Done(Done::Outage {
-                        retry_after: None,
-                        status: None,
-                        why: Why(format!("hop limit ({MAX_HOPS}) spent without an identity")),
-                    });
-                }
+        match step {
+            Step::Send(hop) if flow.turns < MAX_HOPS => {
                 flow.turns += 1;
                 flow.state.sent_to.clone_from(&hop.url);
                 Step::Send(hop)
             }
-            Turn::Identify(principal, truncated) => Step::Done(Done::Identity {
-                principal,
-                truncated,
-            }),
-            Turn::Decline(why) => Step::Done(Done::Decline(why)),
-            Turn::Outage {
-                retry_after,
-                status,
-                why,
-            } => Step::Done(Done::Outage {
-                retry_after,
-                status,
-                why,
-            }),
+            // Every end leaves the flow holding nothing: the access token is wiped here, not at the drop.
+            end => {
+                flow.state = FlowState::default();
+                match end {
+                    Step::Send(_) => outage(
+                        None,
+                        None,
+                        format!("hop limit ({MAX_HOPS}) spent without an identity"),
+                    ),
+                    done => done,
+                }
+            }
         }
     }
 
     /// The `complete_login` step machine, over the flow's own state.
-    fn step(&self, flow: &mut Flow, answer: Option<Answer>, now_s: u64) -> Turn {
+    fn step(&self, flow: &mut Flow, answer: Option<Answer>, now_s: u64) -> Step {
         let Some(Answer {
             status,
             fields,
             body,
         }) = answer
         else {
-            let Some(first) = flow.first.take() else {
-                return Turn::Decline(Why(
+            return match flow.first.take() {
+                Some(first) => Step::Send(first),
+                None => decline(
                     "declined, the callback lacks its code, redirect_uri or code_verifier (or one is empty)"
                         .to_string(),
-                ));
+                ),
             };
-            return Turn::Exchange(first);
         };
         let body = std::str::from_utf8(body.as_slice()).unwrap_or("");
         let request_url = std::mem::take(&mut flow.state.sent_to);
@@ -288,14 +259,11 @@ impl GithubLogin {
         // 2xx is the IdP not answering this hop, an outage (retryable); the step carries the IdP's retry hint
         // when it gave one.
         if !(200..300).contains(&status) {
-            let turn = refused_answer(hop, status, &fields, body, now_s);
-            flow.state = FlowState::default();
-            return turn;
+            return refused_answer(hop, status, &fields, body, now_s);
         }
         match hop {
             Hop::Token => {
                 let Some(token) = parse_access_token(body) else {
-                    flow.state = FlowState::default();
                     return token_refusal(body);
                 };
                 flow.state = FlowState {
@@ -303,11 +271,10 @@ impl GithubLogin {
                     hop: Hop::User,
                     ..FlowState::default()
                 };
-                Turn::Exchange(build_userinfo_get(&self.cfg))
+                Step::Send(rest_get(user_endpoint(&self.cfg)))
             }
             Hop::User => {
                 let Some(user) = parse_user(body) else {
-                    flow.state = FlowState::default();
                     return outage(
                         None,
                         Some(status),
@@ -315,25 +282,28 @@ impl GithubLogin {
                     );
                 };
                 if !self.cfg.fetch_orgs {
-                    flow.state = FlowState::default();
-                    return Turn::Identify(build_principal(&self.domain, &user, Vec::new()), false);
+                    return identify(build_principal(&self.domain, user, Vec::new()), false);
                 }
                 flow.state.user = Some(user);
                 flow.state.hop = Hop::Orgs;
-                Turn::Exchange(build_orgs_get(&self.cfg))
+                Step::Send(rest_get(orgs_endpoint(&self.cfg)))
             }
             Hop::Orgs => {
-                let mut state = std::mem::take(&mut flow.state);
-                let mut orgs = std::mem::take(&mut state.orgs);
-                let (Some(user), Some(())) = (state.user, parse_org_groups_into(body, &mut orgs))
-                else {
+                let FlowState {
+                    access_token,
+                    user,
+                    mut orgs,
+                    pages,
+                    ..
+                } = std::mem::take(&mut flow.state);
+                let (Some(user), Some(())) = (user, parse_org_groups_into(body, &mut orgs)) else {
                     return outage(
                         None,
                         Some(status),
                         "/user/orgs answered 2xx with no org list".to_string(),
                     );
                 };
-                let pages = state.pages + 1;
+                let pages = pages + 1;
 
                 let next = match fields.link.as_deref().map(read_link) {
                     None => None,
@@ -358,18 +328,18 @@ impl GithubLogin {
                     };
                     if pages < MAX_ORG_PAGES {
                         flow.state = FlowState {
-                            access_token: state.access_token,
+                            access_token,
                             user: Some(user),
                             orgs,
                             pages,
                             hop: Hop::Orgs,
                             sent_to: String::new(),
                         };
-                        return Turn::Exchange(build_orgs_page_get(next.as_str()));
+                        return Step::Send(rest_get(next.into()));
                     }
                     truncated = true;
                 }
-                Turn::Identify(build_principal(&self.domain, &user, orgs), truncated)
+                identify(build_principal(&self.domain, user, orgs), truncated)
             }
         }
     }
@@ -385,28 +355,26 @@ fn given(v: Option<&str>) -> Option<&str> {
     v.filter(|v| !v.is_empty())
 }
 
-/// What one turn of the step machine decided.
-enum Turn {
-    /// Send this hop.
-    Exchange(HopSpec),
-    /// Identified (and whether the org list was cut).
-    Identify(Principal, bool),
-    /// The IdP declined the sign-in.
-    Decline(Why),
-    /// The IdP could not answer, or answered something that is no sign-in answer.
-    Outage {
-        retry_after: Option<u64>,
-        status: Option<u16>,
-        why: Why,
-    },
+/// The login identified (and whether the org list was cut).
+fn identify(principal: Principal, truncated: bool) -> Step {
+    Step::Done(Done::Identity {
+        principal,
+        truncated,
+    })
 }
 
-fn outage(retry_after: Option<u64>, status: Option<u16>, why: String) -> Turn {
-    Turn::Outage {
+/// The IdP declined the sign-in.
+fn decline(why: String) -> Step {
+    Step::Done(Done::Decline(Why(why)))
+}
+
+/// The IdP could not answer, or answered something that is no sign-in answer.
+fn outage(retry_after: Option<u64>, status: Option<u16>, why: String) -> Step {
+    Step::Done(Done::Outage {
         retry_after,
         status,
         why: Why(why),
-    }
+    })
 }
 
 /// The hops of a GitHub login.
@@ -526,7 +494,7 @@ fn loggable(code: &str) -> &str {
 /// * `/user`, `/user/orgs`: a 401 (the token is not accepted) is declined; a 403 that is GitHub's
 ///   rate limit is an outage carrying its retry hint; any other 403 on `/user/orgs` is the token
 ///   lacking `read:org`, the operator's to fix (an outage, at warn); anything else is an outage.
-fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str, now_s: u64) -> Turn {
+fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str, now_s: u64) -> Step {
     let path = hop.path();
     let unavailable = status >= 500 || status == 429;
     if unavailable || (status == 403 && rate_limited(fields)) {
@@ -549,39 +517,33 @@ fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str, now_s
             } else {
                 None
             };
-            let code = code.as_ref().map(|code| loggable(error_text(code)));
-            if let Some(code) = code.filter(|code| OPERATOR_TOKEN_ERRORS.contains(code)) {
-                return outage(
+            match code.as_ref().map(|code| loggable(error_text(code))) {
+                Some(code) if OPERATOR_TOKEN_ERRORS.contains(&code) => {
+                    operator_error(Some(status), code)
+                }
+                Some(code @ ("invalid_client" | "unauthorized_client")) => decline(format!(
+                    "declined, the token endpoint refused this client (status {status}, error {code}; check client_id and client_secret)"
+                )),
+                Some(code)
+                    if RFC6749_TOKEN_ERRORS.contains(&code)
+                        || USER_TOKEN_ERRORS.contains(&code) =>
+                {
+                    decline(format!(
+                        "declined, the token endpoint refused the code (status {status}, error {code})"
+                    ))
+                }
+                _ => outage(
                     None,
                     Some(status),
-                    format!("the token endpoint refused this client: the operator's configuration (error {code}; check client_id, client_secret, the OAuth App's callback URL and that the app is not suspended)"),
-                );
+                    format!("the token endpoint answered a status that is no credential error (status {status})"),
+                ),
             }
-            if let Some(code) = code.filter(|code| RFC6749_TOKEN_ERRORS.contains(code)) {
-                return Turn::Decline(Why(
-                    if matches!(code, "invalid_client" | "unauthorized_client") {
-                        format!("declined, the token endpoint refused this client (status {status}, error {code}; check client_id and client_secret)")
-                    } else {
-                        format!("declined, the token endpoint refused the code (status {status}, error {code})")
-                    },
-                ));
-            }
-            if let Some(code) = code.filter(|code| USER_TOKEN_ERRORS.contains(code)) {
-                return Turn::Decline(Why(format!(
-                    "declined, the token endpoint refused the code (status {status}, error {code})"
-                )));
-            }
-            outage(
-                None,
-                Some(status),
-                format!("the token endpoint answered a status that is no credential error (status {status})"),
-            )
         }
         Hop::User | Hop::Orgs => {
             if status == 401 {
-                return Turn::Decline(Why(format!(
+                return decline(format!(
                     "declined, GitHub did not accept the access token (status {status}, hop {path})"
-                )));
+                ));
             }
             if status == 403 && hop == Hop::Orgs {
                 return outage(
@@ -654,7 +616,7 @@ const OPERATOR_TOKEN_ERRORS: [&str; 3] = [
 /// with HTTP 200 and an `error`), OWNER-SIGNED 2026-10-30: only the user's own code is a declined
 /// sign-in; the operator's misconfiguration is an outage; any other code, and a reply with neither a bearer
 /// token nor an error (empty, HTML, not JSON, another `token_type`), is an outage.
-fn token_refusal(body: &str) -> Turn {
+fn token_refusal(body: &str) -> Step {
     let Some(code) = github_error(body) else {
         return outage(
             None,
@@ -665,16 +627,12 @@ fn token_refusal(body: &str) -> Turn {
     };
     let code = loggable(error_text(&code));
     if USER_TOKEN_ERRORS.contains(&code) {
-        return Turn::Decline(Why(format!(
+        return decline(format!(
             "declined, the token endpoint refused the code (error {code})"
-        )));
+        ));
     }
     if OPERATOR_TOKEN_ERRORS.contains(&code) {
-        return outage(
-            None,
-            None,
-            format!("the token endpoint refused this client: the operator's configuration (error {code}; check client_id, client_secret, the OAuth App's callback URL and that the app is not suspended)"),
-        );
+        return operator_error(None, code);
     }
     outage(
         None,
@@ -683,12 +641,13 @@ fn token_refusal(body: &str) -> Turn {
     )
 }
 
-/// Explicitly release a hop's guarded values for the existing wipe regression.
-#[cfg(test)]
-pub(crate) fn wipe_hop(hop: &mut HopSpec) {
-    for (_, v) in &mut hop.form {
-        v.clear();
-    }
+/// The token endpoint refusing this client for a reason that is the operator's to fix: an outage.
+fn operator_error(status: Option<u16>, code: &str) -> Step {
+    outage(
+        None,
+        status,
+        format!("the token endpoint refused this client: the operator's configuration (error {code}; check client_id, client_secret, the OAuth App's callback URL and that the app is not suspended)"),
+    )
 }
 
 #[cfg(test)]

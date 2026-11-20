@@ -19,7 +19,7 @@ The GitHub-OAuth login module as a droppable busbar plugin: a cdylib exporting t
 `github-v2:<domain>:user:<id>` with that same user grant and `github-v2:<domain>:org:<id>` organization grants, then resolves those groups to policy
 through the operator's `auth.role_bindings.github:` bindings.
 
-It is a **separate plugin from `busbar-auth-oidc`**, and independent of the busbar core release.
+It is independent of the busbar core release.
 
 ### Why GitHub is its own plugin (not an OIDC config)
 
@@ -33,14 +33,15 @@ selected outbound `http` need, and holds its own confidential-client **secret** 
 
 | step | input | the plugin |
 |------|-------|------------|
-| begin | `begin_login` (kernel-minted `state`, PKCE `code_challenge`) | answers the GitHub authorize URL |
-| 1 | `complete_login`: `code` + `redirect_uri` + `code_verifier` | `POST .../login/oauth/access_token` with its own `client_secret` |
+| begin | `begin_login` (kernel-minted `state` key) | mints its own PKCE pair (host `random` + `digest`), answers the GitHub authorize URL with the S256 `code_challenge`, and keeps the verifier in its STATE answer |
+| 1 | `complete_login`: `code` + `redirect_uri`, the verifier from STATE | `POST .../login/oauth/access_token` with its own `client_secret` |
 | 2 | the token response | `GET .../user` (bearer) |
 | 3 | the `/user` JSON | `GET .../user/orgs` (or identifies now if `fetch_orgs = false`) |
 | 4 | the `/user/orgs` JSON | follows its `Link: rel="next"` page by page (on the API's origin, up to 10 pages), then identifies the immutable user subject plus provider-scoped numeric organization grants |
 
-Only a credential error is a declined sign-in (a bad credential, 401): a callback without a
-`code`, `redirect_uri` or `code_verifier` (or with one empty, as when the user cancels on GitHub's
+A STATE that carries no verifier this plugin minted is refused `SECURITY_CHECK` before anything
+else is read. Only a credential error is a declined sign-in (a bad credential, 401): a callback without a
+`code` or `redirect_uri` (or with one empty, as when the user cancels on GitHub's
 consent page; no hop is made), the token endpoint's `400`/`401` carrying an RFC 6749 §5.2 `error`,
 its HTTP 200 answer carrying the user's own code (`bad_verification_code`, `invalid_grant`,
 `expired_token`), and a `401` from `/user` or `/user/orgs` (the access token is not accepted).
@@ -156,13 +157,17 @@ The `busbar-auth-github` crate (`auth-github/`) is the reusable logic (staticall
 
 ### ABI notes / caveats
 
-- **PKCE.** GitHub supports S256 PKCE on the web authorization-code flow (2024+). The core-minted
-  `code_challenge` is always sent; a GitHub OAuth App that has not opted into PKCE simply ignores it,
-  and the paired `code_verifier` rides the token exchange harmlessly.
+- **PKCE.** GitHub supports S256 PKCE on the web authorization-code flow (2024+). The plugin mints
+  the pair itself at begin: 32 bytes from the host `random` (a DRBG failure fails the begin), the
+  `code_verifier` their unpadded base64url (43 characters), the `code_challenge` the host SHA-256 of
+  it. The verifier is kept in the STATE answer core seals server side, laid out as `0x01` (version),
+  `0x2B` (length 43), then the verifier; complete reads it from there alone, and a STATE without one
+  is refused `SECURITY_CHECK`. Core's `L_CODE_CHALLENGE` / `L_CODE_VERIFIER` are not read. The
+  challenge is always sent; a GitHub OAuth App that has not opted into PKCE simply ignores it, and
+  the paired `code_verifier` rides the token exchange harmlessly.
 - **Request headers on GET hops.** GitHub REST calls **require** an `Authorization: Bearer <token>`
-  and a `User-Agent` header. `busbar_auth_github::userinfo_headers()` gives the public ones
-  (`User-Agent`, `Accept`), and `build_userinfo_get`/`build_orgs_get` attach them to the `/user`
-  and `/user/orgs` hops. Headers are sanitized (CR/LF/NUL and hop-control headers rejected) and a
+  and a `User-Agent` header. The plugin sends the public ones (`User-Agent`, `Accept`) on the
+  `/user` and `/user/orgs` hops and writes the bearer beside them. Headers are sanitized (CR/LF/NUL and hop-control headers rejected) and a
   hop only goes to a host on the allowlist built from the settings' URLs.
 - **Credentials are the SDK chip's.** The client secret and the access token are
   `abi::sdk::cred::Cred`s: the secret goes out only as a sealed `FormBody` value, the token only as
