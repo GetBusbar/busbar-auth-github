@@ -122,20 +122,27 @@ fn real_token_decoder_wipes_escaped_success_and_refusal_scratch() {
 #[cfg(target_os = "linux")]
 #[test]
 fn cancelling_actual_github_token_fetch_wipes_callback_and_form_owners() {
+    use busbar_plugin_abi::host_side::caller::CallStack;
     use busbar_plugin_test::canary_scan::WipeProof;
     use busbar_plugin_test::suites::harness::Harness;
     use busbar_plugin_test::{CallCx, FakeNeeds, LoginIn};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let proof = WipeProof::new_text();
     let secret = text_canary(&proof);
     let mut query = SecureVec::from(&b"code="[..]);
     query.extend_from_slice(&secret);
+    // The verifier is the plugin's own, read back from STATE (`plugin::STATE_V1`): the 32-character canary
+    // padded to the 43 base64url characters a minted verifier has.
+    let mut verifier = SecureVec::from(&secret[..]);
+    verifier.extend_from_slice(b"AAAAAAAAAAA");
+    let mut state = SecureVec::from(&[plugin::STATE_V1, plugin::VERIFIER_LEN][..]);
+    state.extend_from_slice(&verifier);
     let mut expected = SecureVec::from(&b"client_id=client&code="[..]);
     expected.extend_from_slice(&secret);
     expected
         .extend_from_slice(b"&redirect_uri=https%3A%2F%2Fclient.example%2Fcallback&code_verifier=");
-    expected.extend_from_slice(&secret);
+    expected.extend_from_slice(&verifier);
     expected.extend_from_slice(b"&client_secret=");
     expected.extend_from_slice(&secret);
     let mut needs = FakeNeeds::new();
@@ -168,15 +175,17 @@ fn cancelling_actual_github_token_fetch_wipes_callback_and_form_owners() {
         &gate,
         port.login(
             CallCx {
+                deadline: std::time::Instant::now() + Duration::from_secs(10),
                 request_id: 1,
-                deadline: Instant::now() + Duration::from_secs(10),
-                stack: Default::default(),
+                stack: CallStack::default(),
+                mono_ns: 0,
             },
             LoginIn::Complete {
                 callback_query: std::str::from_utf8(&query).expect("ASCII callback"),
-                state: &[],
+                state: &state,
                 redirect_uri: "https://client.example/callback",
-                code_verifier: std::str::from_utf8(&secret).expect("ASCII verifier"),
+                // Core's verifier is never read: the one sent is the STATE's.
+                code_verifier: "core-minted-verifier-not-sent",
                 nonce: "",
                 connect: None,
             },
@@ -187,6 +196,8 @@ fn cancelling_actual_github_token_fetch_wipes_callback_and_form_owners() {
     drop(port);
     drop(h);
     drop(query);
+    drop(state);
+    drop(verifier);
     drop(secret);
     drop(gate);
     proof

@@ -127,7 +127,7 @@ fn a_member_signs_in_with_the_user_and_org_groups() {
     };
     assert!(!truncated);
     assert_eq!(principal.id, format!("{DOMAIN}:user:583231"));
-    assert_eq!(principal.name.as_deref(), Some("The Octocat"));
+    assert_eq!(principal.name, "The Octocat");
     assert_eq!(
         principal.roles,
         [
@@ -139,15 +139,14 @@ fn a_member_signs_in_with_the_user_and_org_groups() {
 }
 
 #[test]
-fn the_token_exchange_carries_the_callback_and_names_the_secret_field() {
+fn the_token_exchange_carries_the_callback_and_leaves_the_secret_to_the_driver() {
     let l = login();
     let (_, hop) = started(&l);
     assert_eq!(hop.method, "POST");
-    assert_eq!(hop.secret_form_field, Some("client_secret"));
     let field = |name: &str| {
         hop.form
             .iter()
-            .find(|(n, _)| n == name)
+            .find(|(n, _)| *n == name)
             .map(|(_, v)| std::str::from_utf8(v.as_slice()).expect("form text"))
     };
     assert_eq!(field("code"), Some("authcode"));
@@ -493,9 +492,15 @@ fn an_empty_token_is_no_token() {
 }
 
 #[test]
-fn begin_is_the_authorize_url_with_core_s_state_and_challenge_and_no_secret() {
+fn the_authorize_url_carries_the_state_key_and_the_given_challenge_and_no_secret() {
     let l = login();
-    let url = l.begin_login(REDIRECT, "state-xyz", "challenge-abc", ["repo", "read:org"]);
+    let url = crate::build_github_authorize_url(
+        &l.cfg,
+        REDIRECT,
+        "state-xyz",
+        "challenge-abc",
+        ["repo", "read:org"],
+    );
     assert!(url.starts_with(
         "https://github.com/login/oauth/authorize?response_type=code&client_id=Iv1.client"
     ));
@@ -524,17 +529,6 @@ fn the_reply_fields_keep_the_first_value_and_join_repeated_links() {
     );
     let bad = ReplyFields::kept([("link", &[0xff, 0xfe][..])]);
     assert_eq!(bad.link.as_deref(), Some("\u{fffd}"));
-}
-
-#[test]
-fn the_hop_form_is_wiped_by_wipe_hop() {
-    let l = login();
-    let (_, mut hop) = started(&l);
-    wipe_hop(&mut hop);
-    assert!(hop
-        .form
-        .iter()
-        .all(|(_, v)| v.as_slice().iter().all(|b| *b == 0)));
 }
 
 #[test]

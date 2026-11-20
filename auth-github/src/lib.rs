@@ -9,9 +9,9 @@
 //! ## The hop sequence
 //!
 //! 1. `login` BEGIN: the GitHub authorize URL (`client_id`, `redirect_uri`, `scope`, `state`, PKCE
-//!    `code_challenge`+`S256`). NO `client_secret`. Core minted the state key and the PKCE challenge; the
-//!    plugin echoes them.
-//! 2. `login` COMPLETE: the callback's `code` + `redirect_uri` + `code_verifier` (core's) → `POST`
+//!    `code_challenge`+`S256`). NO `client_secret`. Core minted the state key, which the plugin echoes; the
+//!    PKCE pair is the plugin's own (host `random` and `digest`), its verifier kept in the STATE answer.
+//! 2. `login` COMPLETE: the callback's `code` + `redirect_uri` + `code_verifier` (from STATE) → `POST`
 //!    `.../login/oauth/access_token`, its `client_secret` field the secret the config's `/client_secret`
 //!    handle names.
 //! 3. The token response → `GET .../user`, bearer-authenticated.
@@ -50,16 +50,10 @@ fn default_scopes() -> Vec<String> {
 fn default_api_base() -> String {
     "https://api.github.com".to_string()
 }
-/// The public GitHub web base shared by the authorize and token endpoint defaults (both `github.com`;
-/// each is overridden to `https://<host>` for GHES). Single source so the two defaults can't drift.
-const GITHUB_WEB_BASE: &str = "https://github.com";
-/// Default web base for the authorize endpoint (`github.com`). Overridden to `https://<host>` for GHES.
-fn default_authorize_base() -> String {
-    GITHUB_WEB_BASE.to_string()
-}
-/// Default web base for the token endpoint (`github.com`). Overridden to `https://<host>` for GHES.
-fn default_token_base() -> String {
-    GITHUB_WEB_BASE.to_string()
+/// Default web base of the authorize and token endpoints (`github.com`). Each is overridden to
+/// `https://<host>` for GHES.
+fn default_web_base() -> String {
+    "https://github.com".to_string()
 }
 fn default_true() -> bool {
     true
@@ -104,10 +98,10 @@ pub(crate) struct GitHubConfig {
     pub api_base: String,
     /// Web base for the **authorize** endpoint. Default `https://github.com`. For GHES set to
     /// `https://<ghes-host>`.
-    #[serde(default = "default_authorize_base")]
+    #[serde(default = "default_web_base")]
     pub authorize_base: String,
     /// Web base for the **token** endpoint, e.g. `https://github.com`; for GHES `https://<ghes-host>`.
-    #[serde(default = "default_token_base")]
+    #[serde(default = "default_web_base")]
     pub token_base: String,
     /// Whether to chain `/user/orgs` and populate immutable organization grants. Default `true`.
     /// `false` establishes identity from `/user` alone (no groups) and saves a hop.
@@ -124,29 +118,21 @@ pub(crate) struct GitHubConfig {
 }
 
 /// One GitHub hop as the step machine describes it: method, absolute URL, the form fields and the public
-/// headers. The client secret is NOT in `form`: `secret_form_field` names the field the driver fills.
-#[derive(Debug, Clone)]
+/// headers. The client secret is NOT in `form`: the driver writes it last, as `client_secret`, into the
+/// one hop that has a form (the token exchange). Not `Clone`: a hop's form holds the callback's code and
+/// verifier, and there is one copy of each.
+#[derive(Debug)]
 pub(crate) struct HopSpec {
     /// `GET` or `POST`.
     pub method: &'static str,
     /// The absolute URL.
     pub url: String,
     /// The `application/x-www-form-urlencoded` fields (empty for a GET).
-    pub form: Vec<(String, SecureVec)>,
-    /// The form field the client secret is written into, when there is one.
-    pub secret_form_field: Option<&'static str>,
+    pub form: Vec<(&'static str, SecureVec)>,
     /// The public request headers (lowercase names).
-    pub headers: Vec<(&'static str, &'static str)>,
+    pub headers: &'static [(&'static str, &'static str)],
 }
 
-/// The authorize endpoint URL (`{authorize_base}/login/oauth/authorize`).
-#[cfg(test)]
-fn authorize_endpoint(cfg: &GitHubConfig) -> String {
-    format!(
-        "{}/login/oauth/authorize",
-        cfg.authorize_base.trim_end_matches('/')
-    )
-}
 /// The token endpoint URL (`{token_base}/login/oauth/access_token`).
 pub(crate) fn token_endpoint(cfg: &GitHubConfig) -> String {
     [
@@ -178,28 +164,6 @@ pub(crate) fn orgs_endpoint(cfg: &GitHubConfig) -> String {
 /// bounds the groups one login can assert at [`login::MAX_ORG_PAGES`] pages of this many.
 pub(crate) const ORGS_PER_PAGE: usize = 100;
 
-/// Percent-encode `s` for a URL QUERY-component value (RFC 3986 unreserved kept literal, everything
-/// else `%`-escaped). Used only for the authorize URL; the token-exchange form is encoded by
-/// `url::form_urlencoded`. The authorize URL is built with [`push_pct`]; this is its test oracle.
-#[cfg(test)]
-fn pct(s: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(s.len());
-    for &b in s.as_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(b as char)
-            }
-            _ => {
-                out.push('%');
-                out.push(char::from(HEX[usize::from(b >> 4)]));
-                out.push(char::from(HEX[usize::from(b & 0x0f)]));
-            }
-        }
-    }
-    out
-}
-
 /// A byte RFC 3986 keeps literal in a query component (`unreserved`).
 fn unreserved(b: u8) -> bool {
     matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~')
@@ -211,7 +175,8 @@ fn pct_len(s: &str) -> usize {
 }
 
 /// Append `s` to `out`, percent-encoded for a URL QUERY-component value (RFC 3986 unreserved kept literal,
-/// everything else `%`-escaped).
+/// everything else `%`-escaped). Used only for the authorize URL; the token-exchange form is encoded by
+/// `url::form_urlencoded`.
 fn push_pct(out: &mut String, s: &str) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     for &b in s.as_bytes() {
@@ -232,62 +197,34 @@ pub(crate) fn is_scope_token(s: &str) -> bool {
             .all(|b| b == 0x21 || (0x23..=0x5B).contains(&b) || (0x5D..=0x7E).contains(&b))
 }
 
-/// The space-delimited `scope` value: the configured scopes plus `extra` (the host's requested scopes),
-/// order preserved and de-duplicated. An extra scope that is not a valid RFC 6749 scope-token is
-/// silently dropped (defence-in-depth: the host is trusted, but a malformed scope must not reach
-/// the authorize URL).
-#[cfg(test)]
-fn scope_value<S: AsRef<str>>(cfg: &GitHubConfig, extra: impl IntoIterator<Item = S>) -> String {
-    // A scope token holds no space, so the value written so far is searched split on spaces.
-    let mut out = String::new();
-    let mut add = |s: &str| {
-        if is_scope_token(s) && !out.split(' ').any(|x| x == s) {
-            if !out.is_empty() {
-                out.push(' ');
-            }
-            out.push_str(s);
-        }
-    };
-    for s in &cfg.scopes {
-        add(s);
-    }
-    for s in extra {
-        add(s.as_ref());
-    }
-    out
-}
-
-/// The scopes [`scope_value`] joins, borrowed: the configured ones plus `extra`, order preserved,
-/// de-duplicated, an `extra` that is not a scope-token dropped.
-fn scopes_of<'a, S: AsRef<str>>(cfg: &'a GitHubConfig, extra: &'a [S]) -> Vec<&'a str> {
-    let mut scopes: Vec<&str> = Vec::with_capacity(cfg.scopes.len() + extra.len());
-    for s in cfg
-        .scopes
-        .iter()
-        .map(String::as_str)
-        .chain(extra.iter().map(|s| s.as_ref()))
-    {
-        if is_scope_token(s) && !scopes.contains(&s) {
-            scopes.push(s);
-        }
-    }
-    scopes
+/// The scopes the authorize URL asks for, lent: the configured ones then `extra` (the host's requested
+/// scopes), order preserved, each once. An `extra` that is not a valid RFC 6749 scope-token is dropped
+/// (defence-in-depth: the host is trusted, but a malformed scope must not reach the authorize URL).
+fn scopes<'a>(
+    cfg: &'a GitHubConfig,
+    extra: impl Iterator<Item = &'a str> + Clone,
+) -> impl Iterator<Item = &'a str> + Clone {
+    let all = cfg.scopes.iter().map(String::as_str).chain(extra);
+    all.clone()
+        .enumerate()
+        .filter(move |&(i, s)| is_scope_token(s) && !all.clone().take(i).any(|x| x == s))
+        .map(|(_, s)| s)
 }
 
 /// Build the GitHub **authorization-code** authorize URL: `response_type=code`, `client_id`,
 /// `redirect_uri`, `scope` (the configured scopes, plus `extra_scopes`: the host's requested scopes),
-/// `state` (core's state key), and PKCE `code_challenge` (core's) + `code_challenge_method=S256`.
-/// Structurally cannot contain a `client_secret`: the begin path is public.
+/// `state` (core's state key), and PKCE `code_challenge` (the plugin's S256 of its own verifier) +
+/// `code_challenge_method=S256`. Structurally cannot contain a `client_secret`: the begin path is public.
 ///
-/// GitHub supports S256 PKCE on the web authorization-code flow (2024+); the `code_challenge` core minted is
+/// GitHub supports S256 PKCE on the web authorization-code flow (2024+); the plugin's `code_challenge` is
 /// always sent. A GitHub OAuth App that has not opted into PKCE simply ignores it, and the paired
 /// `code_verifier` still rides the token exchange harmlessly. See the crate README's PKCE note.
-pub(crate) fn build_github_authorize_url<S: AsRef<str>>(
-    cfg: &GitHubConfig,
+pub(crate) fn build_github_authorize_url<'a>(
+    cfg: &'a GitHubConfig,
     redirect_uri: &str,
     state: &str,
     code_challenge: &str,
-    extra_scopes: impl IntoIterator<Item = S>,
+    extra_scopes: impl IntoIterator<Item = &'a str, IntoIter: Clone>,
 ) -> String {
     const AUTHORIZE: &str = "/login/oauth/authorize?response_type=code&client_id=";
     const REDIRECT: &str = "&redirect_uri=";
@@ -297,8 +234,7 @@ pub(crate) fn build_github_authorize_url<S: AsRef<str>>(
     const CHALLENGE: &str = "&code_challenge=";
     const METHOD: &str = "&code_challenge_method=S256";
     let base = cfg.authorize_base.trim_end_matches('/');
-    let extra: Vec<S> = extra_scopes.into_iter().collect();
-    let scopes = scopes_of(cfg, &extra);
+    let scopes = scopes(cfg, extra_scopes.into_iter());
     // The one allocation, sized exactly: the scopes join with a percent-encoded space.
     let len = base.len()
         + AUTHORIZE.len()
@@ -306,8 +242,11 @@ pub(crate) fn build_github_authorize_url<S: AsRef<str>>(
         + REDIRECT.len()
         + pct_len(redirect_uri)
         + SCOPE.len()
-        + scopes.iter().map(|s| pct_len(s)).sum::<usize>()
-        + SPACE.len() * scopes.len().saturating_sub(1)
+        + scopes
+            .clone()
+            .map(|s| pct_len(s) + SPACE.len())
+            .sum::<usize>()
+            .saturating_sub(SPACE.len())
         + STATE.len()
         + pct_len(state)
         + CHALLENGE.len()
@@ -320,7 +259,7 @@ pub(crate) fn build_github_authorize_url<S: AsRef<str>>(
     url.push_str(REDIRECT);
     push_pct(&mut url, redirect_uri);
     url.push_str(SCOPE);
-    for (i, scope) in scopes.iter().enumerate() {
+    for (i, scope) in scopes.enumerate() {
         if i > 0 {
             url.push_str(SPACE);
         }
@@ -334,30 +273,9 @@ pub(crate) fn build_github_authorize_url<S: AsRef<str>>(
     url
 }
 
-/// [`build_github_authorize_url`] as it was built (`format!` over [`pct`] and [`scope_value`]):
-/// the oracle its bytes are pinned to.
-#[cfg(test)]
-pub(crate) fn authorize_url_by_format(
-    cfg: &GitHubConfig,
-    redirect_uri: &str,
-    state: &str,
-    code_challenge: &str,
-    extra_scopes: &[String],
-) -> String {
-    format!(
-        "{}?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256",
-        authorize_endpoint(cfg),
-        pct(&cfg.client_id),
-        pct(redirect_uri),
-        pct(&scope_value(cfg, extra_scopes)),
-        pct(state),
-        pct(code_challenge),
-    )
-}
-
 /// Build the token-exchange hop: `POST` to the token endpoint with `client_id`, `code`, `redirect_uri`, and
-/// the PKCE `code_verifier` (core's). `secret_form_field` names the field the driver writes the client
-/// secret into (or drops when the instance has none).
+/// the PKCE `code_verifier` (the plugin's, read back from STATE). The driver writes the client secret after them, as `client_secret`
+/// (or leaves it out when the instance has none).
 ///
 /// GitHub's token endpoint answers `application/x-www-form-urlencoded` UNLESS the request sends
 /// `Accept: application/json`, which this hop sends. [`parse_access_token`] still reads BOTH shapes,
@@ -373,67 +291,31 @@ pub(crate) fn build_token_exchange(
         method: "POST",
         url: token_endpoint(cfg),
         form: vec![
-            (
-                "client_id".to_string(),
-                SecureVec::from(cfg.client_id.as_bytes()),
-            ),
-            ("code".to_string(), SecureVec::from(code.as_bytes())),
-            (
-                "redirect_uri".to_string(),
-                SecureVec::from(redirect_uri.as_bytes()),
-            ),
-            (
-                "code_verifier".to_string(),
-                SecureVec::from(code_verifier.as_bytes()),
-            ),
+            ("client_id", SecureVec::from(cfg.client_id.as_bytes())),
+            ("code", SecureVec::from(code.as_bytes())),
+            ("redirect_uri", SecureVec::from(redirect_uri.as_bytes())),
+            ("code_verifier", SecureVec::from(code_verifier.as_bytes())),
         ],
-        secret_form_field: Some("client_secret"),
-        headers: vec![("accept", "application/json")],
+        headers: &[("accept", "application/json")],
     }
 }
 
 /// The public request headers of an authenticated GitHub REST hop: the mandatory `User-Agent`
 /// (GitHub rejects a UA-less request) and the `Accept` GitHub recommends. Its `Authorization:
 /// Bearer <token>` is the driver's, written beside them.
-pub(crate) fn userinfo_headers() -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("user-agent", "busbar"),
-        ("accept", "application/vnd.github+json"),
-    ]
-}
+pub(crate) const REST_HEADERS: &[(&str, &str)] = &[
+    ("user-agent", "busbar"),
+    ("accept", "application/vnd.github+json"),
+];
 
-/// Build the `/user` profile GET hop, with the `User-Agent` + `Accept` headers ([`userinfo_headers`]); the
-/// bearer is written in when it is sent.
-pub(crate) fn build_userinfo_get(cfg: &GitHubConfig) -> HopSpec {
+/// The GET hop of an authenticated GitHub REST read (`/user`, a `/user/orgs` page) at `url`, with
+/// [`REST_HEADERS`]; the bearer is written in when it is sent.
+pub(crate) fn rest_get(url: String) -> HopSpec {
     HopSpec {
         method: "GET",
-        url: user_endpoint(cfg),
+        url,
         form: Vec::new(),
-        secret_form_field: None,
-        headers: userinfo_headers(),
-    }
-}
-
-/// Build the `/user/orgs` GET hop, with the same headers as [`build_userinfo_get`].
-pub(crate) fn build_orgs_get(cfg: &GitHubConfig) -> HopSpec {
-    HopSpec {
-        method: "GET",
-        url: orgs_endpoint(cfg),
-        form: Vec::new(),
-        secret_form_field: None,
-        headers: userinfo_headers(),
-    }
-}
-
-/// Build the GET hop of a later `/user/orgs` page: `url` is the previous page's `Link: rel="next"` (the login
-/// checks it is on the API's origin), with the same headers as [`build_orgs_get`].
-pub(crate) fn build_orgs_page_get(url: &str) -> HopSpec {
-    HopSpec {
-        method: "GET",
-        url: url.to_string(),
-        form: Vec::new(),
-        secret_form_field: None,
-        headers: userinfo_headers(),
+        headers: REST_HEADERS,
     }
 }
 
@@ -782,17 +664,10 @@ struct OrgWire {
     id: Option<sonic_rs::Value>,
 }
 
-/// Parse one bounded organization page into immutable positive numeric IDs.
+/// Parse one bounded organization page into immutable positive numeric IDs, appended to `groups` (left
+/// as it was when the page is refused).
 /// The login is checked as profile metadata but never emitted as an authorization role.
 /// Any malformed entry refuses the whole page; a valid empty page has no org grants.
-#[cfg(test)]
-pub(crate) fn parse_org_groups(body: &str) -> Option<Vec<u64>> {
-    let mut groups = Vec::new();
-    parse_org_groups_into(body, &mut groups)?;
-    Some(groups)
-}
-
-/// [`parse_org_groups`], the page's ids appended to `groups` (left as it was when the page is refused).
 pub(crate) fn parse_org_groups_into(body: &str, groups: &mut Vec<u64>) -> Option<()> {
     let orgs: Vec<OrgWire> = sonic_rs::from_str(body.trim()).ok()?;
     if orgs.len() > ORGS_PER_PAGE {
@@ -822,7 +697,7 @@ pub(crate) struct Principal {
     /// The subject: `github-v2:<domain>:user:<id>`.
     pub id: String,
     /// The display name (the profile name, else the login).
-    pub name: Option<String>,
+    pub name: String,
     /// The groups: the subject itself, then one `github-v2:<domain>:org:<id>` per organization.
     pub roles: Vec<String>,
 }
@@ -833,7 +708,7 @@ pub(crate) struct Principal {
 /// organization-binding reconciliation before this format is activated.
 pub(crate) fn build_principal(
     domain: &IdentityDomain,
-    user: &GhUser,
+    user: GhUser,
     org_ids: Vec<u64>,
 ) -> Principal {
     let id = domain.user(user.id);
@@ -842,7 +717,7 @@ pub(crate) fn build_principal(
     roles.extend(org_ids.into_iter().map(|id| domain.org(id)));
     Principal {
         id,
-        name: Some(user.name.clone().unwrap_or_else(|| user.login.clone())),
+        name: user.name.unwrap_or(user.login),
         roles,
     }
 }

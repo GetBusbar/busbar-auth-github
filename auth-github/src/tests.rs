@@ -5,6 +5,69 @@
 
 use super::*;
 
+/// Percent-encode `s` for a URL query-component value: the oracle [`push_pct`] is pinned to.
+fn pct(s: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(b as char)
+            }
+            _ => {
+                out.push('%');
+                out.push(char::from(HEX[usize::from(b >> 4)]));
+                out.push(char::from(HEX[usize::from(b & 0x0f)]));
+            }
+        }
+    }
+    out
+}
+
+/// The space-delimited `scope` value as it was built: the configured scopes plus `extra`, order
+/// preserved and de-duplicated, an `extra` that is no scope-token dropped. The oracle [`scopes`] is
+/// pinned to.
+fn scope_value(cfg: &GitHubConfig, extra: &[String]) -> String {
+    // A scope token holds no space, so the value written so far is searched split on spaces.
+    let mut out = String::new();
+    for s in cfg.scopes.iter().chain(extra) {
+        if is_scope_token(s) && !out.split(' ').any(|x| x == s) {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(s);
+        }
+    }
+    out
+}
+
+/// [`build_github_authorize_url`] as it was built (`format!` over [`pct`] and [`scope_value`]):
+/// the oracle its bytes are pinned to.
+fn authorize_url_by_format(
+    cfg: &GitHubConfig,
+    redirect_uri: &str,
+    state: &str,
+    code_challenge: &str,
+    extra_scopes: &[String],
+) -> String {
+    format!(
+        "{}/login/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256",
+        cfg.authorize_base.trim_end_matches('/'),
+        pct(&cfg.client_id),
+        pct(redirect_uri),
+        pct(&scope_value(cfg, extra_scopes)),
+        pct(state),
+        pct(code_challenge),
+    )
+}
+
+/// One organization page's ids ([`parse_org_groups_into`] over an empty list).
+fn parse_org_groups(body: &str) -> Option<Vec<u64>> {
+    let mut groups = Vec::new();
+    parse_org_groups_into(body, &mut groups)?;
+    Some(groups)
+}
+
 /// Whether `token` holds exactly `want`.
 fn holds(token: Option<SecureVec>, want: &str) -> bool {
     token.is_some_and(|t| t.as_slice() == want.as_bytes())
@@ -19,7 +82,7 @@ fn principal(user_body: &str, orgs_body: Option<&str>) -> Option<Principal> {
     };
     Some(build_principal(
         &IdentityDomain::from_api_base("https://api.github.com")?,
-        &user,
+        user,
         groups,
     ))
 }
@@ -34,8 +97,8 @@ fn cfg() -> GitHubConfig {
         client_id: "Iv1.client".to_string(),
         scopes: default_scopes(),
         api_base: default_api_base(),
-        authorize_base: default_authorize_base(),
-        token_base: default_token_base(),
+        authorize_base: default_web_base(),
+        token_base: default_web_base(),
         fetch_orgs: true,
         ca_cert_pem: None,
         client_secret: None,
@@ -84,13 +147,12 @@ fn the_token_exchange_hop_names_the_secret_field_and_leaves_it_empty() {
     );
     assert_eq!(hop.method, "POST");
     assert_eq!(hop.url, "https://github.com/login/oauth/access_token");
-    assert_eq!(hop.secret_form_field, Some("client_secret"));
     let form: std::collections::HashMap<_, _> = hop
         .form
         .iter()
         .map(|(name, value)| {
             (
-                name.as_str(),
+                *name,
                 std::str::from_utf8(value.as_slice()).expect("form text"),
             )
         })
@@ -112,10 +174,9 @@ fn the_token_exchange_hop_names_the_secret_field_and_leaves_it_empty() {
 /// The `/user` hop carries the public User-Agent + Accept headers, no form, no secret field: the
 #[test]
 fn the_userinfo_hop_carries_the_public_headers_and_no_bearer() {
-    let hop = build_userinfo_get(&cfg());
+    let hop = rest_get(user_endpoint(&cfg()));
     assert_eq!(hop.method, "GET");
     assert_eq!(hop.url, "https://api.github.com/user");
-    assert_eq!(hop.secret_form_field, None);
     assert!(hop.form.is_empty());
     assert!(!hop
         .headers
@@ -125,7 +186,7 @@ fn the_userinfo_hop_carries_the_public_headers_and_no_bearer() {
         .headers
         .iter()
         .any(|(k, v)| *k == "user-agent" && *v == "busbar"));
-    assert_eq!(hop.headers, userinfo_headers());
+    assert_eq!(hop.headers, REST_HEADERS);
 }
 
 /// Both token-response shapes parse; GitHub's 200-with-`error` body and an empty token do not.
@@ -151,7 +212,7 @@ fn complete_login_after_userinfo_identifies() {
 
     let p = principal(user, Some(orgs)).expect("identifies");
     assert_eq!(p.id, "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:583231");
-    assert_eq!(p.name.as_deref(), Some("The Octocat"));
+    assert_eq!(p.name, "The Octocat");
 
     assert_eq!(
         p.roles,
@@ -197,15 +258,11 @@ fn ghes_base_urls_config() {
     let hop = build_token_exchange(&c, "code", "https://busbar/auth/token", "v");
     assert_eq!(hop.url, "https://ghe.corp.example/login/oauth/access_token");
 
-    let user_hop = build_userinfo_get(&c);
-    assert_eq!(user_hop.url, "https://ghe.corp.example/api/v3/user");
-    assert_eq!(user_hop.headers, userinfo_headers());
-    let orgs_hop = build_orgs_get(&c);
+    assert_eq!(user_endpoint(&c), "https://ghe.corp.example/api/v3/user");
     assert_eq!(
-        orgs_hop.url,
+        orgs_endpoint(&c),
         "https://ghe.corp.example/api/v3/user/orgs?per_page=100"
     );
-    assert_eq!(orgs_hop.headers, userinfo_headers());
 }
 
 #[test]
@@ -266,11 +323,10 @@ fn a_user_body_without_a_numeric_id_is_refused() {
 
 #[test]
 fn orgs_hop_url_requests_per_page_100() {
-    let hop = build_orgs_get(&cfg());
+    let url = orgs_endpoint(&cfg());
     assert!(
-        hop.url.contains("per_page=100"),
-        "orgs hop must raise the page cap: {}",
-        hop.url
+        url.contains("per_page=100"),
+        "orgs hop must raise the page cap: {url}"
     );
 }
 
@@ -595,7 +651,13 @@ fn the_authorize_url_is_byte_for_byte_the_format_built_one_in_one_allocation() {
                 ),
                 ("ünïcödé", "😀", "\\"),
             ] {
-                let url = build_github_authorize_url(&c, redirect, state, challenge, &extra);
+                let url = build_github_authorize_url(
+                    &c,
+                    redirect,
+                    state,
+                    challenge,
+                    extra.iter().map(String::as_str),
+                );
                 assert_eq!(
                     url,
                     authorize_url_by_format(&c, redirect, state, challenge, &extra)
