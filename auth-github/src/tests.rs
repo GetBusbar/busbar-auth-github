@@ -480,6 +480,20 @@ fn next_link_honours_the_first_rel_and_quoted_values_only() {
     );
 }
 
+/// RFC 8288 §3.2 requires skipping links whose anchor context is unsupported.
+#[test]
+fn an_anchored_link_does_not_supply_the_next_page() {
+    let links = concat!(
+        r#"</pages?page=4>; rel="next"; anchor="/archive","#,
+        r#" </pages?page=2>; rel="next""#,
+    );
+    assert_eq!(read_link(links), Some(Some("/pages?page=2")));
+    assert_eq!(
+        read_link(r#"</pages?page=4>; rel="next"; anchor="/archive""#),
+        Some(None)
+    );
+}
+
 /// A `/user/orgs` page holds at most the entries it asked for.
 #[test]
 fn an_org_page_holds_at_most_the_entries_it_asked_for() {
