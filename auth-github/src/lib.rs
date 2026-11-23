@@ -325,12 +325,13 @@ fn is_tchar(c: char) -> bool {
 }
 
 /// Read an RFC 8288 `Link` field for its `rel="next"` link (`<url>; rel="next", ...`):
-/// `Some(Some(target))` at the first link whose first `rel` names `next`, `Some(None)` when the
-/// field is read to its end with none, `None` when it cannot be read before a next link is found
+/// `Some(Some(target))` at the first unanchored link whose first `rel` names `next`, `Some(None)`
+/// when the field is read to its end with none, `None` when it cannot be read before a next link is found
 /// (not `<URI-Reference>` link-values with `;` params, separated by `,`). A `rel` may list several
 /// relation types (`rel="next last"`); its name and value are matched ASCII case-insensitively.
 /// Only a link's FIRST `rel` parameter counts (RFC 8288 §3.3), and a quoted value is read as one
 /// quoted-string (a `;`, `,` or `<` inside it is not syntax).
+/// Links with an `anchor` parameter are skipped (RFC 8288 §3.2).
 pub(crate) fn read_link(link: &str) -> Option<Option<&str>> {
     const OWS: [char; 2] = [' ', '\t'];
     let mut rest = link;
@@ -344,6 +345,7 @@ pub(crate) fn read_link(link: &str) -> Option<Option<&str>> {
         let target = &after[..close];
         rest = &after[close + 1..];
         let mut rel: Option<bool> = None;
+        let mut anchored = false;
         loop {
             rest = rest.trim_start_matches(OWS);
             let Some(param) = rest.strip_prefix(';') else {
@@ -379,7 +381,9 @@ pub(crate) fn read_link(link: &str) -> Option<Option<&str>> {
                     rest = &rest[end..];
                 }
             }
-            if rel.is_none() && name.eq_ignore_ascii_case("rel") {
+            if name.eq_ignore_ascii_case("anchor") {
+                anchored = true;
+            } else if rel.is_none() && name.eq_ignore_ascii_case("rel") {
                 rel = Some(
                     value
                         .split_ascii_whitespace()
@@ -387,7 +391,7 @@ pub(crate) fn read_link(link: &str) -> Option<Option<&str>> {
                 );
             }
         }
-        if rel == Some(true) {
+        if !anchored && rel == Some(true) {
             return Some(Some(target.trim()));
         }
         rest = rest.trim_start_matches(OWS);
