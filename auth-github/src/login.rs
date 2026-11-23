@@ -18,7 +18,7 @@
 //! Any HTTP status the IdP answers is fed back to the step machine, per hop (OWNER-SIGNED 2026-10-30: only a
 //! credential error is a declined sign-in). The token endpoint's `400`/`401` carrying an RFC 6749 §5.2 `error`,
 //! and a revoked token's `401` from `/user` or `/user/orgs`, are declined. A `5xx`, a `429`, GitHub's `403`
-//! rate limit, a `403` on `/user/orgs` (the token lacks `read:org`), a redirect, a `404`, a `408` or any other
+//! rate limit, a `403` on `/user/orgs` (the token may lack `read:org`), a redirect, a `404`, a `408` or any other
 //! status is the IdP not answering: an outage, carrying the IdP's retry hint (`retry-after` seconds or
 //! HTTP-date, or the seconds to `x-ratelimit-reset`) when it gave one.
 
@@ -500,8 +500,8 @@ fn loggable(code: &str) -> &str {
 ///   ([`USER_TOKEN_ERRORS`]) is declined, unless the code is the operator's
 ///   ([`OPERATOR_TOKEN_ERRORS`], an outage at warn); anything else is an outage;
 /// * `/user`, `/user/orgs`: a 401 (the token is not accepted) is declined; a 403 that is GitHub's
-///   rate limit is an outage carrying its retry hint; any other 403 on `/user/orgs` is the token
-///   lacking `read:org`, the operator's to fix (an outage, at warn); anything else is an outage.
+///   rate limit is an outage carrying its retry hint; any other 403 on `/user/orgs` is an outage
+///   that may indicate a missing scope; anything else is an outage.
 fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str, now_s: u64) -> Step {
     let path = hop.path();
     let unavailable = status >= 500 || status == 429;
@@ -557,7 +557,7 @@ fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str, now_s
                 return outage(
                     None,
                     Some(status),
-                    "/user/orgs answered 403: the access token lacks the read:org scope (check the OAuth App and the scopes setting)"
+                    "/user/orgs answered 403. The access token may lack the read:org scope (check the OAuth App and the scopes setting)"
                         .to_string(),
                 );
             }

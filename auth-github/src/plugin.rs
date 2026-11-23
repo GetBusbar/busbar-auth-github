@@ -504,11 +504,7 @@ impl Github {
                     match sent {
                         Ok(a) => answer = Some(a),
                         Err(fail) => {
-                            say(
-                                h,
-                                level::WARN,
-                                "the hop could not be made (refused, connect, TLS or timeout)",
-                            );
+                            say(h, level::WARN, "the GitHub hop failed");
                             return Err(fail);
                         }
                     }

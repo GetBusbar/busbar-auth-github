@@ -332,8 +332,8 @@ fn is_tchar(c: char) -> bool {
 /// for a readable field with no such link, and `None` if any part of the field is unreadable.
 /// A `rel` may list several relation types (`rel="next last"`). Its name and value are matched
 /// ASCII case-insensitively.
-/// Only a link's FIRST `rel` parameter counts (RFC 8288 §3.3), and a quoted value is read as one
-/// quoted-string (a `;`, `,` or `<` inside it is not syntax).
+/// Each link requires a `rel` parameter with at least one relation type. Only the first `rel`
+/// counts (RFC 8288 §3.3), and a quoted value is read as one quoted-string.
 /// Links with an `anchor` parameter are skipped (RFC 8288 §3.2).
 pub(crate) fn read_link(link: &str) -> Option<Option<&str>> {
     const OWS: [char; 2] = [' ', '\t'];
@@ -391,17 +391,16 @@ pub(crate) fn read_link(link: &str) -> Option<Option<&str>> {
             if name.eq_ignore_ascii_case("anchor") {
                 anchored = true;
             } else if rel.is_none() && name.eq_ignore_ascii_case("rel") {
-                rel = Some(
-                    value
-                        .split_ascii_whitespace()
-                        .any(|r| r.eq_ignore_ascii_case("next")),
-                );
+                let mut relations = value.split_ascii_whitespace().peekable();
+                relations.peek()?;
+                rel = Some(relations.any(|r| r.eq_ignore_ascii_case("next")));
             }
         }
         if !(rest.is_empty() || rest.starts_with(',')) {
             return None;
         }
-        if next.is_none() && !anchored && rel == Some(true) {
+        let is_next = rel?;
+        if next.is_none() && !anchored && is_next {
             next = Some(target.trim());
         }
     }
