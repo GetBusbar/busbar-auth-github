@@ -264,7 +264,7 @@ impl GithubLogin {
         match hop {
             Hop::Token => {
                 let Some(token) = parse_access_token(body) else {
-                    return token_refusal(body);
+                    return token_refusal(status, body);
                 };
                 flow.state = FlowState {
                     access_token: Some(token),
@@ -519,7 +519,7 @@ fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str, now_s
             };
             match code.as_ref().map(|code| loggable(error_text(code))) {
                 Some(code) if OPERATOR_TOKEN_ERRORS.contains(&code) => {
-                    operator_error(Some(status), code)
+                    operator_error(status, code)
                 }
                 Some(code @ ("invalid_client" | "unauthorized_client")) => decline(format!(
                     "declined, the token endpoint refused this client (status {status}, error {code}; check client_id and client_secret)"
@@ -616,11 +616,11 @@ const OPERATOR_TOKEN_ERRORS: [&str; 3] = [
 /// with HTTP 200 and an `error`), OWNER-SIGNED 2026-10-30: only the user's own code is a declined
 /// sign-in; the operator's misconfiguration is an outage; any other code, and a reply with neither a bearer
 /// token nor an error (empty, HTML, not JSON, another `token_type`), is an outage.
-fn token_refusal(body: &str) -> Step {
+fn token_refusal(status: u16, body: &str) -> Step {
     let Some(code) = github_error(body) else {
         return outage(
             None,
-            None,
+            Some(status),
             "the token endpoint answered 2xx with neither a bearer access_token nor an error"
                 .to_string(),
         );
@@ -632,20 +632,20 @@ fn token_refusal(body: &str) -> Step {
         ));
     }
     if OPERATOR_TOKEN_ERRORS.contains(&code) {
-        return operator_error(None, code);
+        return operator_error(status, code);
     }
     outage(
         None,
-        None,
+        Some(status),
         format!("the token endpoint answered an error that is no declined sign-in (error {code})"),
     )
 }
 
 /// The token endpoint refusing this client for a reason that is the operator's to fix: an outage.
-fn operator_error(status: Option<u16>, code: &str) -> Step {
+fn operator_error(status: u16, code: &str) -> Step {
     outage(
         None,
-        status,
+        Some(status),
         format!("the token endpoint refused this client: the operator's configuration (error {code}; check client_id, client_secret, the OAuth App's callback URL and that the app is not suspended)"),
     )
 }
