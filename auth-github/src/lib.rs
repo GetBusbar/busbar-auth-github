@@ -477,6 +477,10 @@ pub(crate) fn parse_access_token(body: &str) -> Option<SecureVec> {
     token
 }
 
+fn has_ascii_control(bytes: &[u8]) -> bool {
+    bytes.iter().any(u8::is_ascii_control)
+}
+
 /// Minimal `application/x-www-form-urlencoded` value decode (`+` → space, `%XX` → byte), into a
 /// buffer wiped on drop, sized once so no growth leaves a copy behind. Sufficient for a GitHub
 /// access token / scope value; not a general-purpose decoder.

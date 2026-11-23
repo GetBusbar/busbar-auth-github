@@ -28,9 +28,9 @@ use busbar_plugin_abi::secure::SecureVec;
 use serde::Deserialize;
 
 use crate::{
-    build_principal, build_token_exchange, form_decode, orgs_endpoint, parse_access_token,
-    parse_org_groups_into, parse_user, read_link, rest_get, user_endpoint, GhUser, GitHubConfig,
-    HopSpec, IdentityDomain, Principal,
+    build_principal, build_token_exchange, form_decode, has_ascii_control, orgs_endpoint,
+    parse_access_token, parse_org_groups_into, parse_user, read_link, rest_get, user_endpoint,
+    GhUser, GitHubConfig, HopSpec, IdentityDomain, Principal,
 };
 
 /// The most `/user/orgs` pages read per login (requests ask for [`crate::ORGS_PER_PAGE`] entries a
@@ -272,6 +272,14 @@ impl GithubLogin {
                 let Some(token) = parse_access_token(body) else {
                     return token_refusal(status, body);
                 };
+                if has_ascii_control(token.as_slice()) {
+                    return outage(
+                        None,
+                        Some(status),
+                        "the token endpoint answered 2xx with an access token containing a control byte"
+                            .to_string(),
+                    );
+                }
                 flow.state = FlowState {
                     access_token: Some(token),
                     hop: Hop::User,
