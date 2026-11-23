@@ -28,8 +28,8 @@ use busbar_plugin_abi::secure::SecureVec;
 use serde::Deserialize;
 
 use crate::{
-    build_principal, build_token_exchange, form_decode, has_ascii_control, orgs_endpoint,
-    parse_access_token, parse_org_groups_into, parse_user, read_link, rest_get, user_endpoint,
+    build_principal, build_token_exchange, form_decode, orgs_endpoint, parse_access_token,
+    parse_org_groups_into, parse_user, read_link, rest_get, user_endpoint, valid_bearer_token,
     GhUser, GitHubConfig, HopSpec, IdentityDomain, Principal,
 };
 
@@ -270,7 +270,7 @@ impl GithubLogin {
         match hop {
             Hop::Token => {
                 let Some(token) =
-                    parse_access_token(body).filter(|token| !has_ascii_control(token.as_slice()))
+                    parse_access_token(body).filter(|token| valid_bearer_token(token.as_slice()))
                 else {
                     return token_refusal(status, body);
                 };
