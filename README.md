@@ -53,11 +53,12 @@ The plugin reports provider outages as failed login outcomes. Outages include tr
 redirects, other unexpected statuses, token errors such as `incorrect_client_credentials`,
 `redirect_uri_mismatch`, or `application_suspended`, and successful HTTP responses without a usable
 bearer token, user profile, or organization list. A `403` from `/user/orgs` without a rate-limit
-signal is logged as a possible missing `read:org` grant. For `5xx`, `429`, and rate-limit `403`
-responses, the plugin reports the delay in seconds from a valid `Retry-After` value, accepting
-delta seconds or an HTTP date. If that header provides no usable delay and `X-RateLimit-Remaining`
-is `0`, it can use the seconds until `X-RateLimit-Reset`. A `403` signals a rate limit when it has
-a `Retry-After` field or `X-RateLimit-Remaining: 0`.
+signal is logged as a possible missing `read:org` grant. On any response it classifies as an
+outage, the plugin reports the delay in seconds from a valid `Retry-After` value, accepting delta
+seconds or an HTTP date. For `5xx`, `429`, and rate-limit `403` responses, it can fall back to the
+seconds until `X-RateLimit-Reset` if `Retry-After` provides no usable delay and
+`X-RateLimit-Remaining` is `0`. A `403` signals a rate limit when it has a `Retry-After` field or
+`X-RateLimit-Remaining: 0`.
 
 The authenticated REST profile establishes GitHub identity. The plugin uses PKCE to bind the
 token exchange to the authorization request.
@@ -76,12 +77,13 @@ environment-backed secret.
 }
 ```
 
-Each base must be an HTTP(S) URL with a host. The plugin's `check` declares the token endpoint,
-`/user`, and the first `/user/orgs` page when `fetch_orgs` is enabled, including endpoints derived
-from defaults. `authorize_base` supplies the browser redirect and is outside these FETCH
-declarations. Core evaluates transport policy against the declared endpoints. Plain HTTP for a
-FETCH endpoint requires `insecure_transport.accept` to include `plaintext` on the identity-provider
-instance, including for loopback and private addresses.
+Each base must be an HTTP(S) URL with a host. `authorize_base` and `token_base` must omit query
+strings and fragments. The plugin's `check` declares the token endpoint, `/user`, and the first
+`/user/orgs` page when `fetch_orgs` is enabled, including endpoints derived from defaults.
+`authorize_base` supplies the browser redirect and is outside these FETCH declarations. Core
+evaluates transport policy against the declared endpoints. Plain HTTP for a FETCH endpoint requires
+`insecure_transport.accept` to include `plaintext` on the identity-provider instance, including
+for loopback and private addresses.
 
 | field | default | notes |
 |-------|---------|-------|
@@ -97,9 +99,9 @@ instance, including for loopback and private addresses.
 The plugin reports unknown and missing field names, uses a generic document diagnostic for wrong
 types, and names the field for semantic errors such as `settings.client_id: empty`. These
 diagnostics omit setting values. Core binds the secret reference to a handle before `check` and
-`open`. The plugin checks the resolved bytes when building the token request. It refuses a
-non-UTF-8 secret with `settings.client_secret: the secret is not UTF-8 text` before that request
-is sent.
+`open`. The plugin resolves the handle and checks the bytes when building the token request. If
+custody reports the configured secret as missing, denied, or unavailable, or returns invalid
+UTF-8, the plugin fails the login with `F_UNAVAILABLE` before sending that request.
 
 ### GitHub Enterprise Server (GHES)
 
