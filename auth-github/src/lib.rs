@@ -34,8 +34,11 @@ pub(crate) mod plugin;
 pub(crate) mod settings;
 
 use busbar_plugin_abi::secure::SecureVec;
+use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::Deserialize;
 use sonic_rs::JsonValueTrait;
+use std::fmt;
+use std::marker::PhantomData;
 
 pub use plugin::PLUGIN;
 
@@ -528,6 +531,29 @@ fn plain_login(login: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Deserialize a record from named fields in a JSON object.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        deserializer.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
+
 /// The `/user` members identity reads, each as whatever JSON value the reply carried (so a member of the
 /// wrong type reads as absent, as it always did).
 #[derive(Deserialize)]
@@ -544,7 +570,7 @@ struct UserWire {
 /// text an admin compares by eye) or a line/paragraph separator is not taken (the login is shown
 /// instead); a longer one than [`MAX_NAME_CHARS`] is cut.
 pub(crate) fn parse_user(body: &str) -> Option<GhUser> {
-    let wire: UserWire = sonic_rs::from_str(body.trim()).ok()?;
+    let Object(wire): Object<UserWire> = sonic_rs::from_str(body.trim()).ok()?;
     gh_user(
         wire.login.as_ref().and_then(|v| v.as_str()),
         wire.id.as_ref().and_then(|v| v.as_u64()),
@@ -669,12 +695,12 @@ struct OrgWire {
 /// The login is checked as profile metadata but never emitted as an authorization role.
 /// Any malformed entry refuses the whole page; a valid empty page has no org grants.
 pub(crate) fn parse_org_groups_into(body: &str, groups: &mut Vec<u64>) -> Option<()> {
-    let orgs: Vec<OrgWire> = sonic_rs::from_str(body.trim()).ok()?;
+    let orgs: Vec<Object<OrgWire>> = sonic_rs::from_str(body.trim()).ok()?;
     if orgs.len() > ORGS_PER_PAGE {
         return None;
     }
     let mut page = Vec::with_capacity(orgs.len());
-    for org in &orgs {
+    for Object(org) in &orgs {
         org.login
             .as_ref()
             .and_then(|v| v.as_str())
