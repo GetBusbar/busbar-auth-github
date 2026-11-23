@@ -39,8 +39,8 @@ from `settings.client_secret`.
 | begin | `begin_login` (kernel-minted `state` key) | mints its own PKCE pair (host `random` + `digest`), answers the GitHub authorize URL with the S256 `code_challenge`, and keeps the verifier in its STATE answer |
 | 1 | `complete_login`: `code` + `redirect_uri`, the verifier from STATE | `POST .../login/oauth/access_token` with `client_secret` when configured |
 | 2 | the token response | `GET .../user` (bearer) |
-| 3 | the `/user` JSON | `GET .../user/orgs` (or identifies now if `fetch_orgs = false`) |
-| 4 | the `/user/orgs` JSON | follows its `Link: rel="next"` page by page (on the API's origin, up to 10 pages), then identifies the immutable user subject plus provider-scoped numeric organization grants |
+| 3 | the `/user` JSON | `GET .../user/orgs` or, if `fetch_orgs = false`, returns the immutable user subject and user grant |
+| 4 | the `/user/orgs` JSON | follows its `Link: rel="next"` page by page (on the API's origin, up to 10 pages), then returns the immutable user subject, user grant, and provider-scoped numeric organization grants |
 
 COMPLETE refuses missing or malformed verifier STATE with `SECURITY_CHECK` before processing the
 callback. A callback with a missing or empty `code` or `redirect_uri` is declined
@@ -94,7 +94,7 @@ for loopback and private addresses.
 | `api_base` | `https://api.github.com` | GHES: `https://<host>/api/v3` |
 | `authorize_base` | `https://github.com` | GHES: `https://<host>` |
 | `token_base` | `https://github.com` | GHES: `https://<host>` |
-| `fetch_orgs` | `true` | `false` skips org requests and grants. `true` requires `read:org`, `write:org`, `admin:org`, or `user` |
+| `fetch_orgs` | `true` | `false` skips organization lookup and emits only the user grant. `true` requires `read:org`, `write:org`, `admin:org`, or `user` |
 | `ca_cert_pem` | *(none)* | Instance CA in PEM format for GitHub Enterprise Server |
 
 The plugin reports unknown and missing field names, uses a generic document diagnostic for wrong
@@ -153,7 +153,7 @@ this patch is integrated for existing deployments; no plugin-only migration clai
 ## Build
 
 ```
-cargo build --release        # produces the cdylib plugin (libbusbar_auth_github_plugin.{so,dylib,dll})
+cargo build --release        # produces the platform-specific cdylib plugin
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
