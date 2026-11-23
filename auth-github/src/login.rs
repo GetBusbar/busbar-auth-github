@@ -269,17 +269,11 @@ impl GithubLogin {
         }
         match hop {
             Hop::Token => {
-                let Some(token) = parse_access_token(body) else {
+                let Some(token) =
+                    parse_access_token(body).filter(|token| !has_ascii_control(token.as_slice()))
+                else {
                     return token_refusal(status, body);
                 };
-                if has_ascii_control(token.as_slice()) {
-                    return outage(
-                        None,
-                        Some(status),
-                        "the token endpoint answered 2xx with an access token containing a control byte"
-                            .to_string(),
-                    );
-                }
                 flow.state = FlowState {
                     access_token: Some(token),
                     hop: Hop::User,
@@ -635,7 +629,7 @@ fn token_refusal(status: u16, body: &str) -> Step {
         return outage(
             None,
             Some(status),
-            "the token endpoint answered 2xx with neither a bearer access_token nor an error"
+            "the token endpoint answered 2xx without a usable bearer access_token or an error"
                 .to_string(),
         );
     };
