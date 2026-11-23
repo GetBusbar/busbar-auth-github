@@ -112,11 +112,11 @@ pub(crate) struct GitHubConfig {
     pub fetch_orgs: bool,
     /// Trust handle bound from `settings.ca_cert_pem`. Core uses the instance's PEM roots as the sole
     /// trust anchors for certificate-chain verification on FETCH requests carrying this handle.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_object")]
     pub ca_cert_pem: Option<TrustRef>,
     /// Secret handle bound from the OAuth client secret reference in `settings.client_secret`.
     /// If omitted, the token exchange omits the field.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_object")]
     pub client_secret: Option<SecretRef>,
 }
 
@@ -555,6 +555,14 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 
         deserializer.deserialize_map(ObjectVisitor(PhantomData))
     }
+}
+
+fn optional_object<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<Object<T>>::deserialize(deserializer).map(|object| object.map(|Object(value)| value))
 }
 
 /// The `/user` members identity reads, each as whatever JSON value the reply carried (so a member of the
