@@ -494,6 +494,16 @@ fn an_anchored_link_does_not_supply_the_next_page() {
     );
 }
 
+#[test]
+fn next_link_requires_a_link_value_delimiter() {
+    for link in [
+        r#"</items?page=2>; rel="next" trailing"#,
+        "</items?page=2>; rel=next trailing, </items?page=3>; rel=last",
+    ] {
+        assert_eq!(read_link(link), None, "{link}");
+    }
+}
+
 /// A `/user/orgs` page holds at most the entries it asked for.
 #[test]
 fn an_org_page_holds_at_most_the_entries_it_asked_for() {
