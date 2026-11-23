@@ -268,6 +268,19 @@ fn the_users_own_bad_code_is_declined_and_the_operators_error_is_an_outage() {
 }
 
 #[test]
+fn a_2xx_token_outage_keeps_the_response_status() {
+    let l = login();
+    for (status, body) in [
+        (202, r#"{"error":"incorrect_client_credentials"}"#),
+        (203, r#"{"error":"some_foreign_code"}"#),
+        (204, ""),
+    ] {
+        let (_, end) = run(&l, vec![reply(status, body)]);
+        assert_eq!(outage_of(end), (None, Some(status)), "{status}: {body}");
+    }
+}
+
+#[test]
 fn a_400_token_error_declines_only_with_an_rfc_6749_code() {
     let l = login();
     let (_, end) = run(&l, vec![reply(400, r#"{"error":"invalid_grant"}"#)]);
