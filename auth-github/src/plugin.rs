@@ -344,13 +344,16 @@ fn outage(retry_after: Option<u64>, status: Option<u16>, text: &'static str) -> 
     fail
 }
 
-/// The Fail a refused or failed FETCH is: core's egress verdict and every connection failure are the provider
-/// not answering (an outage), a timeout stays a timeout.
+/// Map an egress refusal or exhausted FETCH limit to a provider outage. Other errors use the SDK mapping.
 fn fetch_failed(e: NeedErr) -> Fail {
     match e {
         NeedErr::Denied => Fail::failed_because(
             failed::F_UNAVAILABLE,
             "core refused the hop (check the endpoint settings and the egress policy)",
+        ),
+        NeedErr::Limit => Fail::failed_because(
+            failed::F_UNAVAILABLE,
+            "the GitHub hop exceeded a FETCH limit",
         ),
         other => Fail::from(other),
     }
