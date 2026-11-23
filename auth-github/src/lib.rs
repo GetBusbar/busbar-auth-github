@@ -9,8 +9,8 @@
 //! ## The hop sequence
 //!
 //! 1. `login` BEGIN: the GitHub authorize URL (`client_id`, `redirect_uri`, `scope`, `state`, PKCE
-//!    `code_challenge`+`S256`). NO `client_secret`. Core minted the state key, which the plugin echoes; the
-//!    PKCE pair is the plugin's own (host `random` and `digest`), its verifier kept in the STATE answer.
+//!    `code_challenge`+`S256`). The plugin echoes the host's state key, generates its PKCE pair using host
+//!    `random` and `digest`, and returns the verifier in STATE.
 //! 2. `login` COMPLETE: the callback's `code` + `redirect_uri` + `code_verifier` (from STATE) → `POST`
 //!    `.../login/oauth/access_token`, its `client_secret` field the secret the config's `/client_secret`
 //!    handle names.
@@ -20,8 +20,8 @@
 //!
 //! The module asserts IDENTITY only; busbar's `auth.role_bindings.github:` resolves those groups to policy
 //! AFTER. Every hop is a FETCH need: core's connector does the TLS, the egress judgement and the transport
-//! policy; `check` declares each endpoint the config names ([`plugin`]). A GitHub outage is a FAILED answer
-//! with the provider's Retry-After as a fact; core decides the page, the status and the delay.
+//! policy; `check` declares the configured FETCH endpoints ([`plugin`]). The plugin can report a provider
+//! retry delay as a fact on a FAILED answer for the host to interpret.
 //!
 //! [`login`] is the sans-IO step machine, [`settings`] the config reader, [`plugin`] the kind impl and the
 //! `plugin!` line.
@@ -110,12 +110,12 @@ pub(crate) struct GitHubConfig {
     /// `false` establishes identity from `/user` alone (no groups) and saves a hop.
     #[serde(default = "default_true")]
     pub fetch_orgs: bool,
-    /// An ADDITIONAL trusted root CA (a trust handle: core parsed the operator's PEM), layered on top of
-    /// the public roots, never a replacement. Core's connector does the TLS.
+    /// Trust handle bound from `settings.ca_cert_pem`. Core uses the instance's PEM roots as the sole
+    /// trust anchors for certificate-chain verification on FETCH requests carrying this handle.
     #[serde(default)]
     pub ca_cert_pem: Option<TrustRef>,
-    /// The client secret's handle (`browser_login.client_secret`, bound by core). Absent for a headless
-    /// provider: the token exchange then omits the field.
+    /// Secret handle bound from the OAuth client secret reference in `settings.client_secret`.
+    /// If omitted, the token exchange omits the field.
     #[serde(default)]
     pub client_secret: Option<SecretRef>,
 }

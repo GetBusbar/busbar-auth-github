@@ -10,14 +10,15 @@
 //! * `login` BEGIN answers REDIRECT (the GitHub authorize URL) and STATE. Core minted the state key, which
 //!   this plugin echoes; the PKCE pair is this plugin's own (E01 phase 2): 32 bytes drawn with the host
 //!   `random`, the verifier their unpadded base64url (RFC 7636 §4.1), the S256 challenge the host `digest`
-//!   of it. The verifier rides in STATE ([`STATE_V1`] layout), which core seals server side and hands back
-//!   at COMPLETE. Core's `L_CODE_CHALLENGE` and `L_CODE_VERIFIER` are never read.
+//!   of it. This differs from the pinned `Auth::login` contract, which specifies host-supplied PKCE inputs
+//!   and keeps the verifier outside STATE. A compatible host must protect this plugin's verifier-bearing
+//!   STATE ([`STATE_V1`] layout) server-side and return it for the matching COMPLETE. The pinned core has
+//!   native hosted login disabled.
 //! * `login` COMPLETE takes the verifier from STATE alone (a STATE without one is REFUSED
 //!   `SECURITY_CHECK`), runs the hop chain over FETCH needs ([`crate::login::GithubLogin::advance`]) and answers
 //!   the identity (ID_SUBJECT, ID_GROUP*, ID_CLAIM `name`), REFUSED `BAD_CREDENTIAL` when GitHub declined the
 //!   sign-in, or FAILED `F_UNAVAILABLE` with GitHub's Retry-After as `FACT_RETRY_AFTER_S` and its status as
-//!   `FACT_BACKEND_STATUS` when GitHub could not answer (IF §8.3 login outcomes, C-LOGIN-OUTAGE). The page, the
-//!   status and the delay shown are core's.
+//!   `FACT_BACKEND_STATUS` when GitHub could not answer (IF §8.3 login outcomes, C-LOGIN-OUTAGE).
 //! * `verify`, `verify_io`, `outbound`, `refresh` and `serve` are not served: the kind's defaults answer REFUSED
 //!   `R_UNSUPPORTED`, and `describe` does not declare them.
 
@@ -92,14 +93,14 @@ impl Open for Github {
 
 /// What a login step reads from its input records, lent from the call's own bytes (nothing is copied).
 /// Records this plugin does not use (`L_RETURN_TO`, `L_NONCE`: GitHub has no ID token to bind one to) are
-/// skipped, and so are core's `L_CODE_CHALLENGE` and `L_CODE_VERIFIER` (E01 phase 2: the PKCE pair is this
-/// plugin's, minted at BEGIN and kept in STATE; core still sends the two until it retires them).
+/// skipped, as are `L_CODE_CHALLENGE` and `L_CODE_VERIFIER`. This plugin mints the PKCE pair at BEGIN and
+/// takes the verifier from STATE at COMPLETE.
 #[derive(Default)]
 struct Inputs<'a> {
     redirect_uri: Option<&'a str>,
     state_key: Option<&'a str>,
     callback_query: Option<&'a str>,
-    /// `L_STATE`: the STATE this plugin answered at BEGIN, as core kept it.
+    /// `L_STATE`: the STATE this plugin answered at BEGIN, returned by the host.
     state: Option<&'a [u8]>,
     scope: Option<&'a str>,
     connect: bool,
@@ -130,8 +131,8 @@ fn read_inputs(bytes: &[u8]) -> Result<Inputs<'_>, Fail> {
     Ok(inputs)
 }
 
-/// The STATE layout's version byte. The STATE this plugin answers at BEGIN (core seals it server side and
-/// hands it back as `L_STATE` at COMPLETE) is length-prefixed, nothing before or after:
+/// The STATE layout's version byte. The STATE this plugin answers at BEGIN and expects as `L_STATE` at
+/// COMPLETE is length-prefixed:
 ///
 /// | offset | bytes | value |
 /// |---|---|---|
@@ -360,7 +361,7 @@ fn fetch_failed(e: NeedErr) -> Fail {
 }
 
 impl Github {
-    /// The trust handle the hops go out with (`TrustHandle::NONE`: the public roots only).
+    /// The trust handle for each hop. `TrustHandle::NONE` uses core's connector trust policy.
     fn trust(&self) -> TrustHandle {
         self.login
             .cfg

@@ -5,7 +5,7 @@ version = "1.6.0"
 publish.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "The GitHub-OAuth login module as a droppable busbar plugin: a cdylib exporting the auth kind's one symbol (login, REDIRECT kind). Drop it in the plugins folder and name it in auth.chain with a browser_login block; the plugin holds its client secret as a handle and runs the token exchange and the REST reads over FETCH."
+description = "The GitHub-OAuth login cdylib for busbar. It exports the auth kind's REDIRECT login and uses FETCH for the token exchange and REST identity requests. Hosted login requires a host that supports the plugin's PKCE and STATE exchange."
 license.workspace = true
 
 [lib]
