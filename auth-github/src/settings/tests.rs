@@ -71,6 +71,21 @@ fn an_api_base_that_is_no_identity_domain_is_refused() {
 }
 
 #[test]
+fn oauth_bases_allow_paths_and_reject_queries_and_fragments() {
+    for key in ["authorize_base", "token_base"] {
+        for (base, accepted) in [
+            ("https://ghe.example/enterprise", true),
+            ("https://ghe.example/enterprise?mode=demo", false),
+            ("https://ghe.example/enterprise#example", false),
+        ] {
+            let mut settings = json!({"client_id": "client"});
+            settings[key] = json!(base);
+            check(&settings, accepted);
+        }
+    }
+}
+
+#[test]
 fn the_schema_declares_the_principal_format() {
     let schema: Value = serde_json::from_str(SCHEMA).expect("schema JSON");
     assert_eq!(schema["x-busbar-principal-format"], "github-v2");

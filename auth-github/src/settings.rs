@@ -42,19 +42,13 @@ fn decoder_line(error: &sonic_rs::Error) -> String {
     }
 }
 
-/// An http(s) URL with a host, read by the one URL parser.
-fn http_with_host(raw: &str) -> bool {
-    url::Url::parse(raw)
-        .ok()
-        .is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
-}
-
 /// The settings document of one instance, read and vetted.
 ///
 /// # Errors
 /// REFUSED R_CONFIG naming the field: not a JSON object, an unknown key, a wrong type, a missing or empty
 /// `client_id`, a scope that is no RFC 6749 scope token, `fetch_orgs` with no scope that reads orgs, a base
-/// that is not an http(s) URL with a host, an `api_base` that is no identity domain, a handle that is 0.
+/// that is not an http(s) URL with a host, an OAuth base with a query or fragment, an `api_base` that is
+/// no identity domain, a handle that is 0.
 pub(crate) fn read(config: &[u8]) -> Result<(GitHubConfig, IdentityDomain), Fail> {
     let cfg: GitHubConfig =
         sonic_rs::from_slice(config).map_err(|e| config_refusal(decoder_line(&e)))?;
@@ -77,14 +71,22 @@ pub(crate) fn read(config: &[u8]) -> Result<(GitHubConfig, IdentityDomain), Fail
             "settings.scopes: fetch_orgs reads /user/orgs, which needs the read:org scope (or write:org, admin:org, user): add it, or set fetch_orgs: false",
         ));
     }
-    for (key, url) in [
+    for (key, raw) in [
         ("api_base", &cfg.api_base),
         ("authorize_base", &cfg.authorize_base),
         ("token_base", &cfg.token_base),
     ] {
-        if !http_with_host(url) {
+        let Some(url) = url::Url::parse(raw)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+        else {
             return Err(config_refusal(format!(
                 "settings.{key}: not an http(s) URL with a host"
+            )));
+        };
+        if key != "api_base" && (url.query().is_some() || url.fragment().is_some()) {
+            return Err(config_refusal(format!(
+                "settings.{key}: query and fragment are refused"
             )));
         }
     }

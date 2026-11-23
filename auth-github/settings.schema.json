@@ -34,13 +34,19 @@
       "type": "string",
       "pattern": "^https?://",
       "default": "https://github.com",
-      "description": "HTTP(S) URL with a host: where the browser is sent."
+      "description": "HTTP(S) base with a host for the browser authorization endpoint. Queries and fragments are refused.",
+      "not": {
+        "pattern": "[?#]"
+      }
     },
     "token_base": {
       "type": "string",
       "pattern": "^https?://",
       "default": "https://github.com",
-      "description": "HTTP(S) URL with a host: the token endpoint's web base."
+      "description": "HTTP(S) base with a host for the token endpoint. Queries and fragments are refused.",
+      "not": {
+        "pattern": "[?#]"
+      }
     },
     "fetch_orgs": {
       "type": "boolean",
