@@ -387,12 +387,11 @@ pub(crate) fn read_link(link: &str) -> Option<Option<&str>> {
                 );
             }
         }
-        if rel == Some(true) {
-            return Some(Some(target.trim()));
-        }
-        rest = rest.trim_start_matches(OWS);
         if !(rest.is_empty() || rest.starts_with(',')) {
             return None;
+        }
+        if rel == Some(true) {
+            return Some(Some(target.trim()));
         }
     }
 }
