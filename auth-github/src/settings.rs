@@ -30,8 +30,7 @@ fn decoder_line(error: &sonic_rs::Error) -> String {
     let named = ["unknown field `", "missing field `"]
         .into_iter()
         .find_map(|lead| {
-            let at = text.find(lead)?;
-            let rest = &text[at + lead.len()..];
+            let rest = text.strip_prefix(lead)?;
             let end = rest.find('`')?;
             Some(format!("{lead}{}`", &rest[..end]))
         });
