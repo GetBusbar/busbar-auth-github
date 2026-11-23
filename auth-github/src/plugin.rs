@@ -258,8 +258,8 @@ fn token_form(hop: &HopSpec, secret: Option<&[u8]>) -> Result<SecureVec, Fail> {
         return Ok(SecureVec::new());
     }
     if secret.is_some_and(|secret| std::str::from_utf8(secret).is_err()) {
-        return Err(Fail::refused_because(
-            refused::R_CONFIG,
+        return Err(Fail::failed_because(
+            failed::F_UNAVAILABLE,
             "settings.client_secret: the secret is not UTF-8 text",
         ));
     }
@@ -355,6 +355,17 @@ fn fetch_failed(e: NeedErr) -> Fail {
         NeedErr::Limit => Fail::failed_because(
             failed::F_UNAVAILABLE,
             "the GitHub hop exceeded a FETCH limit",
+        ),
+        other => Fail::from(other),
+    }
+}
+
+/// A configured secret that custody cannot supply prevents the token exchange.
+fn secret_failed(e: NeedErr) -> Fail {
+    match e {
+        NeedErr::Absent | NeedErr::Denied | NeedErr::Unavailable => Fail::failed_because(
+            failed::F_UNAVAILABLE,
+            "settings.client_secret: the configured secret is unavailable",
         ),
         other => Fail::from(other),
     }
@@ -480,9 +491,11 @@ impl Github {
                     // The client secret is asked of custody for the one hop that carries it (the token
                     // exchange, the hop with a form) and is wiped when that hop returns.
                     let secret = match login.cfg.client_secret {
-                        Some(handle) if !hop.form.is_empty() => {
-                            Some(needs::secret(SecretHandle(handle.n)).await?)
-                        }
+                        Some(handle) if !hop.form.is_empty() => Some(
+                            needs::secret(SecretHandle(handle.n))
+                                .await
+                                .map_err(secret_failed)?,
+                        ),
                         _ => None,
                     };
                     let sent = self
