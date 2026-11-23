@@ -229,11 +229,34 @@ fn an_idp_5xx_or_429_is_an_outage_with_its_status_and_retry_hint() {
 }
 
 #[test]
+fn other_provider_outages_keep_their_retry_after() {
+    let l = login();
+    let outages = [(302, "47", ""), (200, "83", "{ not json")].map(|(status, seconds, body)| {
+        let (_, end) = run(
+            &l,
+            vec![
+                token(),
+                reply_with(status, &[("retry-after", seconds)], body),
+            ],
+        );
+        outage_of(end)
+    });
+    assert_eq!(outages, [(Some(47), Some(302)), (Some(83), Some(200))]);
+}
+
+#[test]
 fn a_revoked_token_is_declined_and_goes_no_further() {
     let l = login();
     let (hops, end) = run(
         &l,
-        vec![token(), reply(401, r#"{"message":"Bad credentials"}"#)],
+        vec![
+            token(),
+            reply_with(
+                401,
+                &[("retry-after", "13")],
+                r#"{"message":"Bad credentials"}"#,
+            ),
+        ],
     );
     assert_eq!(hops.len(), 2);
     assert!(is_decline(&end));
