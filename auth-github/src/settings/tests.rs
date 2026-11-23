@@ -4,7 +4,8 @@
 //! The signed settings schema and the real reader (`settings::read`, what `check` and `open` run) agree on
 //! representative settings, and the schema's defaults are the reader's.
 
-use super::read;
+use super::{decoder_line, read};
+use serde::de::{Error as _, Unexpected};
 use serde_json::{json, Value};
 
 const SCHEMA: &str = include_str!("../../settings.schema.json");
@@ -84,4 +85,25 @@ fn the_schema_declares_the_principal_format() {
 fn a_refusal_names_a_key_and_never_echoes_a_value() {
     let err = read(br#"{"client_id":"c","scopes":"swordfish"}"#).expect_err("refused");
     assert!(!format!("{err:?}").contains("swordfish"));
+}
+
+#[test]
+fn decoder_line_names_only_fields_reported_by_the_decoder() {
+    assert_eq!(
+        decoder_line(&sonic_rs::Error::missing_field("client_id")),
+        "settings: missing field `client_id`"
+    );
+    assert_eq!(
+        decoder_line(&sonic_rs::Error::unknown_field("extra", &["client_id"])),
+        "settings: unknown field `extra`"
+    );
+
+    let ordinary = sonic_rs::Error::invalid_type(Unexpected::Str("example text"), &"a boolean");
+    for example in [
+        "unknown field `example_label`",
+        "missing field `example_label`",
+    ] {
+        let wrong_type = sonic_rs::Error::invalid_type(Unexpected::Str(example), &"a boolean");
+        assert_eq!(decoder_line(&wrong_type), decoder_line(&ordinary));
+    }
 }
