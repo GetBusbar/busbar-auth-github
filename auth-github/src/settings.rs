@@ -14,7 +14,7 @@
 
 use busbar_plugin_abi::fail::{refused, Fail};
 
-use crate::{GitHubConfig, IdentityDomain};
+use crate::{GitHubConfig, IdentityDomain, Object};
 
 /// A config reader's refusal as the operator reads it: REFUSED R_CONFIG, the text naming the field. Only a key
 /// name is ever echoed, never a value (a mistyped value is not repeated).
@@ -49,7 +49,7 @@ fn decoder_line(error: &sonic_rs::Error) -> String {
 /// that is not an http(s) URL with a host, an OAuth base with a query or fragment, an `api_base` that is
 /// no identity domain, a handle that is 0.
 pub(crate) fn read(config: &[u8]) -> Result<(GitHubConfig, IdentityDomain), Fail> {
-    let cfg: GitHubConfig =
+    let Object(cfg): Object<GitHubConfig> =
         sonic_rs::from_slice(config).map_err(|e| config_refusal(decoder_line(&e)))?;
     if cfg.client_id.is_empty() {
         return Err(config_refusal("settings.client_id: empty"));
