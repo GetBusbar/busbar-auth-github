@@ -58,6 +58,53 @@ fn the_schema_and_the_reader_agree() {
 }
 
 #[test]
+fn the_schema_and_the_reader_agree_on_scope_tokens() {
+    for (scope, accepted) in [
+        ("read:user", true),
+        ("!#[]~", true),
+        ("", false),
+        ("read user", false),
+        ("read\n", false),
+        ("read\"user", false),
+        ("read\\user", false),
+        ("réad", false),
+    ] {
+        check(
+            &json!({"client_id": "client", "fetch_orgs": false, "scopes": [scope]}),
+            accepted,
+        );
+    }
+}
+
+#[test]
+fn the_schema_and_the_reader_accept_uppercase_https_bases() {
+    for key in ["api_base", "authorize_base", "token_base"] {
+        check(
+            &json!({"client_id": "client", (key): "HTTPS://example.com"}),
+            true,
+        );
+    }
+}
+
+#[test]
+fn the_schema_and_the_reader_agree_on_handle_bounds() {
+    for (key, marker) in [("client_secret", "$secret"), ("ca_cert_pem", "$trust")] {
+        for (handle, accepted) in [
+            (0, false),
+            (1, true),
+            (u64::from(u16::MAX) + 1, true),
+            (u64::from(u32::MAX), true),
+            (u64::from(u32::MAX) + 1, false),
+        ] {
+            check(
+                &json!({"client_id": "client", (key): {(marker): handle}}),
+                accepted,
+            );
+        }
+    }
+}
+
+#[test]
 fn an_api_base_that_is_no_identity_domain_is_refused() {
     for base in [
         "https://u:p@api.github.com",
