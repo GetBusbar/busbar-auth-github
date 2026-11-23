@@ -22,14 +22,16 @@ at the pin); change them there, not here.
 ## This repo tests itself against busbar
 
 Internal CI tests against the commit in `.busbar-ref`. It runs formatting,
-strict Clippy, dependency checks and this repository's ordinary Rust tests. The tests drive the
-linked plugin and the freshly built library through the SDK safe test host (`busbar-plugin-test`). CI exports the
-absolute library path as `BUSBAR_PLUGIN_CDYLIB`; a missing library fails the tests.
+strict Clippy, dependency checks and this repository's ordinary Rust tests. CI builds the
+plugin's cdylib and exposes its absolute path as `BUSBAR_PLUGIN_CDYLIB`. At the pinned SDK
+revision, the auth and migration suites exercise only the linked `PLUGIN` through
+`busbar-plugin-test`. Verifying admission of the built cdylib requires a test that loads it
+dynamically.
 
-Keep product assertions in this repository. Exercise both actual loading paths and retain negative
-cases that distinguish a refused input or failed operation from success. There is no shared kind
-script or generated host adapter. Configure any real service backends and existing test-only
-features in this repository's registry entry; test-image features do not change production builds.
+Keep product assertions in this repository. Retain negative cases that distinguish a refused input
+or failed operation from success. There is no shared kind script or generated host adapter.
+Configure any real service backends and existing test-only features in this repository's registry
+entry. Test-image features do not change production builds.
 
 The plugin keeps its own `Cargo.lock`. Heal seeds its resolution from busbar's lock at the pin;
 this does not make the two complete dependency graphs or every resolved version identical.
@@ -40,7 +42,7 @@ this does not make the two complete dependency graphs or every resolved version 
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --release --locked -p busbar-auth-github-plugin --lib
-BUSBAR_PLUGIN_CDYLIB="$PWD/target/release/libbusbar_auth_github_plugin.so" cargo test --release --workspace --locked
+cargo test --release --workspace --locked
 ```
 
 The README's Tests section names any live backend the full suite needs. Add or update
