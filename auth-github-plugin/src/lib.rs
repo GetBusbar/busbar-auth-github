@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The **GitHub-OAuth login module as a droppable busbar plugin**: the logic crate's `PLUGIN` header,
-//! exported as this image's ONE symbol, `busbar_plugin` (`export!`). Build it, drop the packed tarball into
-//! the engine's plugins folder, name `github` in `auth.chain` with a `browser_login` block, and configure the
-//! module's settings. The plugin holds its client secret as a handle core's custody answers and runs the token
-//! exchange and the `/user` and `/user/orgs` reads over FETCH needs.
+//! The GitHub OAuth plugin exports the logic crate's `PLUGIN` header as its only symbol,
+//! `busbar_plugin`, and exposes REDIRECT login through plugin ABI 3. It resolves the client secret
+//! through a host-provided handle and uses FETCH for the token exchange and the `/user` and
+//! `/user/orgs` requests.
+//!
+//! The core revision pinned in `.busbar-ref` refuses `browser_login` for native auth plugins.
+//! Hosted sign-in requires a compatible host that serves native login, protects the plugin's
+//! verifier-bearing STATE server-side, and returns it for the matching callback.
 //!
 //! This crate cannot `forbid(unsafe_code)`: `export!`'s one `#[unsafe(no_mangle)]` attribute is the only
 //! `unsafe` token a plugin crate carries. The logic crate holds no `unsafe` and exports nothing, so a build that
