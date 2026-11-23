@@ -204,9 +204,9 @@ impl GithubLogin {
     }
 
     /// Run the machine one turn: `answer` is the reply to the hop sent last (none before the first). `now_s` is
-    /// the host's wall clock, read only to turn an absolute reset time into a retry hint.
+    /// the host's wall clock, read only to turn an absolute retry time into a delay.
     pub(crate) fn advance(&self, flow: &mut Flow, answer: Option<Answer>, now_s: u64) -> Step {
-        let step = match answer {
+        let mut step = match answer.as_ref() {
             Some(a) if a.body.as_slice().len() > MAX_HOP_REPLY_BYTES => outage(
                 None,
                 Some(a.status),
@@ -214,6 +214,11 @@ impl GithubLogin {
             ),
             answer => self.step(flow, answer, now_s),
         };
+        if let (Some(answer), Step::Done(Done::Outage { retry_after, .. })) = (answer, &mut step) {
+            // Every response outage can carry an explicit hint. The reset fallback applies only
+            // where refused_answer treats the response as unavailable or rate-limited.
+            *retry_after = retry_after.or_else(|| retry_after_header(&answer.fields, now_s));
+        }
         match step {
             Step::Send(hop) if flow.turns < MAX_HOPS => {
                 flow.turns += 1;
@@ -236,7 +241,7 @@ impl GithubLogin {
     }
 
     /// The `complete_login` step machine, over the flow's own state.
-    fn step(&self, flow: &mut Flow, answer: Option<Answer>, now_s: u64) -> Step {
+    fn step(&self, flow: &mut Flow, answer: Option<&Answer>, now_s: u64) -> Step {
         let Some(Answer {
             status,
             fields,
@@ -251,6 +256,7 @@ impl GithubLogin {
                 ),
             };
         };
+        let status = *status;
         let body = std::str::from_utf8(body.as_slice()).unwrap_or("");
         let request_url = std::mem::take(&mut flow.state.sent_to);
 
@@ -259,7 +265,7 @@ impl GithubLogin {
         // 2xx is the IdP not answering this hop, an outage (retryable); the step carries the IdP's retry hint
         // when it gave one.
         if !(200..300).contains(&status) {
-            return refused_answer(hop, status, &fields, body, now_s);
+            return refused_answer(hop, status, fields, body, now_s);
         }
         match hop {
             Hop::Token => {
@@ -432,13 +438,8 @@ fn rate_limited(fields: &ReplyFields) -> bool {
 /// HTTP-date, as the seconds from `now` to it), else, when no requests remain, the seconds to its
 /// `x-ratelimit-reset`.
 pub(crate) fn retry_hint(fields: &ReplyFields, now: u64) -> Option<u64> {
-    if let Some(after) = fields.retry_after.as_deref() {
-        if let Some(after) = secs(after) {
-            return Some(after);
-        }
-        if let Some(at) = http_date_unix(after) {
-            return Some(at.saturating_sub(now));
-        }
+    if let Some(after) = retry_after_header(fields, now) {
+        return Some(after);
     }
     if fields.ratelimit_remaining.as_deref() == Some("0") {
         return fields
@@ -448,6 +449,11 @@ pub(crate) fn retry_hint(fields: &ReplyFields, now: u64) -> Option<u64> {
             .map(|reset| reset.saturating_sub(now));
     }
     None
+}
+
+fn retry_after_header(fields: &ReplyFields, now: u64) -> Option<u64> {
+    let after = fields.retry_after.as_deref()?;
+    secs(after).or_else(|| http_date_unix(after).map(|at| at.saturating_sub(now)))
 }
 
 /// An HTTP-date (RFC 9110 §5.6.7, all three formats) as Unix seconds.
