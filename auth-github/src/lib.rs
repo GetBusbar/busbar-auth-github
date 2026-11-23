@@ -328,20 +328,21 @@ fn is_tchar(c: char) -> bool {
 }
 
 /// Read an RFC 8288 `Link` field for its `rel="next"` link (`<url>; rel="next", ...`):
-/// `Some(Some(target))` at the first unanchored link whose first `rel` names `next`, `Some(None)`
-/// when the field is read to its end with none, `None` when it cannot be read before a next link is found
-/// (not `<URI-Reference>` link-values with `;` params, separated by `,`). A `rel` may list several
-/// relation types (`rel="next last"`); its name and value are matched ASCII case-insensitively.
+/// `Some(Some(target))` for the first unanchored link whose first `rel` names `next`, `Some(None)`
+/// for a readable field with no such link, and `None` if any part of the field is unreadable.
+/// A `rel` may list several relation types (`rel="next last"`). Its name and value are matched
+/// ASCII case-insensitively.
 /// Only a link's FIRST `rel` parameter counts (RFC 8288 §3.3), and a quoted value is read as one
 /// quoted-string (a `;`, `,` or `<` inside it is not syntax).
 /// Links with an `anchor` parameter are skipped (RFC 8288 §3.2).
 pub(crate) fn read_link(link: &str) -> Option<Option<&str>> {
     const OWS: [char; 2] = [' ', '\t'];
     let mut rest = link;
+    let mut next = None;
     loop {
         rest = rest.trim_start_matches([' ', '\t', ',']);
         if rest.is_empty() {
-            return Some(None);
+            return Some(next);
         }
         let after = rest.strip_prefix('<')?;
         let close = after.find('>')?;
@@ -380,6 +381,9 @@ pub(crate) fn read_link(link: &str) -> Option<Option<&str>> {
                     rest = &quoted[end? + 1..];
                 } else {
                     let end = rest.find(|c: char| !is_tchar(c)).unwrap_or(rest.len());
+                    if end == 0 {
+                        return None;
+                    }
                     value.push_str(&rest[..end]);
                     rest = &rest[end..];
                 }
@@ -397,8 +401,8 @@ pub(crate) fn read_link(link: &str) -> Option<Option<&str>> {
         if !(rest.is_empty() || rest.starts_with(',')) {
             return None;
         }
-        if !anchored && rel == Some(true) {
-            return Some(Some(target.trim()));
+        if next.is_none() && !anchored && rel == Some(true) {
+            next = Some(target.trim());
         }
     }
 }
