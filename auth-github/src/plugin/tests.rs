@@ -359,6 +359,27 @@ fn the_state_layout_reads_back_only_its_own_verifier() {
     }
 }
 
+#[test]
+fn a_fetch_limit_is_an_unavailable_failure() {
+    let denied = fetch_failed(NeedErr::Denied);
+    assert_eq!(
+        (denied.status(), denied.code()),
+        (Status::FAILED, failed::F_UNAVAILABLE)
+    );
+
+    let timeout = fetch_failed(NeedErr::Timeout);
+    assert_eq!(
+        (timeout.status(), timeout.code()),
+        (Status::FAILED, failed::F_TIMEOUT)
+    );
+
+    let limit = fetch_failed(NeedErr::Limit);
+    assert_eq!(
+        (limit.status(), limit.code()),
+        (Status::FAILED, failed::F_UNAVAILABLE)
+    );
+}
+
 fn hop(code: &str, verifier: &str) -> HopSpec {
     let (cfg, _) = settings::read(br#"{"client_id":"client"}"#).expect("settings");
     crate::build_token_exchange(&cfg, code, "https://client.example/callback", verifier)
