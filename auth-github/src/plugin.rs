@@ -37,8 +37,8 @@ use busbar_plugin_abi::Auth;
 
 use crate::login::{Answer, Done, Flow, GithubLogin, ReplyFields, Step, Why, MAX_HOP_REPLY_BYTES};
 use crate::{
-    build_github_authorize_url, form_decode, has_ascii_control, orgs_endpoint, settings,
-    token_endpoint, user_endpoint, HopSpec,
+    build_github_authorize_url, form_decode, orgs_endpoint, settings, token_endpoint,
+    user_endpoint, valid_bearer_token, HopSpec,
 };
 
 /// The settings document's JSON Schema (it covers every shape `check` accepts; the secret and trust positions
@@ -388,21 +388,18 @@ impl Github {
         secret: Option<&[u8]>,
     ) -> Result<Answer, Fail> {
         let body = token_form(hop, secret)?;
+        if bearer.is_some_and(|token| !valid_bearer_token(token.as_slice())) {
+            return Err(Fail::failed_because(
+                failed::F_UNAVAILABLE,
+                "the access token has invalid bearer syntax",
+            ));
+        }
         let auth = bearer.map(|token| {
             let mut auth = SecureVec::with_capacity(7 + token.len()).unwrap_or_default();
             auth.extend_from_slice(b"Bearer ");
             auth.extend_from_slice(token.as_slice());
             auth
         });
-        if auth
-            .as_ref()
-            .is_some_and(|a| has_ascii_control(a.as_slice()))
-        {
-            return Err(Fail::failed_because(
-                failed::F_UNAVAILABLE,
-                "the access token holds a control byte; the hop is not sent",
-            ));
-        }
         let mut headers: Vec<(&str, &[u8])> = Vec::with_capacity(hop.headers.len() + 2);
         if !body.is_empty() {
             headers.push(("content-type", b"application/x-www-form-urlencoded"));

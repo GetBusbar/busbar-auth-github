@@ -481,8 +481,18 @@ pub(crate) fn parse_access_token(body: &str) -> Option<SecureVec> {
     token
 }
 
-fn has_ascii_control(bytes: &[u8]) -> bool {
-    bytes.iter().any(u8::is_ascii_control)
+/// Validate the raw credential using the RFC 6750 §2.1 `b64token` grammar.
+fn valid_bearer_token(bytes: &[u8]) -> bool {
+    let padding_start = bytes
+        .iter()
+        .position(|&byte| byte == b'=')
+        .unwrap_or(bytes.len());
+    let (token, padding) = bytes.split_at(padding_start);
+    !token.is_empty()
+        && token
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/".contains(byte))
+        && padding.iter().all(|&byte| byte == b'=')
 }
 
 /// Minimal `application/x-www-form-urlencoded` value decode (`+` → space, `%XX` → byte), into a
