@@ -322,6 +322,26 @@ fn a_user_body_without_a_numeric_id_is_refused() {
 }
 
 #[test]
+fn user_and_org_records_require_json_objects() {
+    let user = parse_user(r#"{"login":"sample","id":42,"name":"Sample"}"#).expect("object");
+    assert_eq!(user.id, 42);
+
+    let mut groups = vec![7];
+    assert_eq!(
+        parse_org_groups_into(r#"[{"login":"example-org","id":13}]"#, &mut groups),
+        Some(())
+    );
+    assert_eq!(groups, [7, 13]);
+
+    let user = parse_user(r#"["sample",42,"Sample"]"#);
+    let page = parse_org_groups_into(
+        r#"[{"login":"another-org","id":14},["sample-org",15]]"#,
+        &mut groups,
+    );
+    assert_eq!((user, page, groups), (None, None, vec![7, 13]));
+}
+
+#[test]
 fn orgs_hop_url_requests_per_page_100() {
     let url = orgs_endpoint(&cfg());
     assert!(
