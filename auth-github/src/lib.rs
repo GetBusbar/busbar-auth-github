@@ -15,8 +15,10 @@
 //!    `.../login/oauth/access_token`, its `client_secret` field the secret the config's `/client_secret`
 //!    handle names.
 //! 3. The token response → `GET .../user`, bearer-authenticated.
-//! 4. The `/user` response → `GET .../user/orgs` (skipped when `fetch_orgs = false`).
-//! 5. The `/user/orgs` response → provider-scoped numeric user and organization groups.
+//! 4. The `/user` response → `GET .../user/orgs`. When `fetch_orgs = false`, the login
+//!    finishes here with the user subject and grant.
+//! 5. The `/user/orgs` response → the user subject and grant plus provider-scoped numeric
+//!    organization grants.
 //!
 //! The module asserts IDENTITY only; busbar's `auth.role_bindings.github:` resolves those groups to policy
 //! AFTER. Every hop is a FETCH need: core's connector does the TLS, the egress judgement and the transport
@@ -91,8 +93,8 @@ pub(crate) struct GitHubConfig {
     /// The GitHub OAuth App / GitHub App **client id** (required). Presented on the authorize URL and
     /// the token exchange. The matching client SECRET is never here: it is the `client_secret` handle.
     pub client_id: String,
-    /// OAuth scopes to request. Default `["read:org", "read:user"]`. `read:org` is what lets the org
-    /// hop enumerate memberships into groups; drop it (and set `fetch_orgs: false`) for login-only.
+    /// OAuth scopes to request. Default `["read:org", "read:user"]`. `read:org` allows the plugin
+    /// to look up organization memberships. With `fetch_orgs` set to `false`, you can omit `read:org`.
     #[serde(default = "default_scopes")]
     pub scopes: Vec<String>,
     /// REST API base, e.g. `https://api.github.com`; for **GitHub Enterprise Server**
@@ -107,7 +109,8 @@ pub(crate) struct GitHubConfig {
     #[serde(default = "default_web_base")]
     pub token_base: String,
     /// Whether to chain `/user/orgs` and populate immutable organization grants. Default `true`.
-    /// `false` establishes identity from `/user` alone (no groups) and saves a hop.
+    /// `false` skips the organization membership lookup and returns the user subject and grant
+    /// from `/user`.
     #[serde(default = "default_true")]
     pub fetch_orgs: bool,
     /// Trust handle bound from `settings.ca_cert_pem`. Core uses the instance's PEM roots as the sole
