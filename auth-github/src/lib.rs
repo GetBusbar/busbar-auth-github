@@ -138,11 +138,15 @@ pub(crate) struct HopSpec {
 
 /// The token endpoint URL (`{token_base}/login/oauth/access_token`).
 pub(crate) fn token_endpoint(cfg: &GitHubConfig) -> String {
-    [cfg.token_base.as_str(), "/login/oauth/access_token"].concat()
+    [
+        cfg.token_base.trim_end_matches('/'),
+        "/login/oauth/access_token",
+    ]
+    .concat()
 }
 /// The `/user` endpoint URL (`{api_base}/user`).
 pub(crate) fn user_endpoint(cfg: &GitHubConfig) -> String {
-    [cfg.api_base.as_str(), "/user"].concat()
+    [cfg.api_base.trim_end_matches('/'), "/user"].concat()
 }
 /// The `/user/orgs` endpoint URL (`{api_base}/user/orgs?per_page=100`): its first page. GitHub
 /// paginates this list (30 entries a page by default; `per_page=100` is its most). The login follows
@@ -155,7 +159,7 @@ pub(crate) fn orgs_endpoint(cfg: &GitHubConfig) -> String {
         ORGS_PER_PAGE == 100,
         "the first page's query names ORGS_PER_PAGE"
     );
-    [cfg.api_base.as_str(), PAGE].concat()
+    [cfg.api_base.trim_end_matches('/'), PAGE].concat()
 }
 
 /// The org entries one `/user/orgs` page is asked for (`per_page`, GitHub's most). A page that
@@ -232,7 +236,7 @@ pub(crate) fn build_github_authorize_url<'a>(
     const STATE: &str = "&state=";
     const CHALLENGE: &str = "&code_challenge=";
     const METHOD: &str = "&code_challenge_method=S256";
-    let base = cfg.authorize_base.as_str();
+    let base = cfg.authorize_base.trim_end_matches('/');
     let scopes = scopes(cfg, extra_scopes.into_iter());
     // The one allocation, sized exactly: the scopes join with a percent-encoded space.
     let len = base.len()
