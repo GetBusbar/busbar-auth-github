@@ -37,8 +37,8 @@ use busbar_plugin_abi::Auth;
 
 use crate::login::{Answer, Done, Flow, GithubLogin, ReplyFields, Step, Why, MAX_HOP_REPLY_BYTES};
 use crate::{
-    build_github_authorize_url, form_decode, orgs_endpoint, settings, token_endpoint,
-    user_endpoint, HopSpec,
+    build_github_authorize_url, form_decode, has_ascii_control, orgs_endpoint, settings,
+    token_endpoint, user_endpoint, HopSpec,
 };
 
 /// The settings document's JSON Schema (it covers every shape `check` accepts; the secret and trust positions
@@ -396,7 +396,7 @@ impl Github {
         });
         if auth
             .as_ref()
-            .is_some_and(|a| a.as_slice().iter().any(u8::is_ascii_control))
+            .is_some_and(|a| has_ascii_control(a.as_slice()))
         {
             return Err(Fail::failed_because(
                 failed::F_UNAVAILABLE,

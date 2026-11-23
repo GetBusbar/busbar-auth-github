@@ -57,8 +57,9 @@ signal is logged as a possible missing `read:org` grant. On any response it clas
 outage, the plugin reports the delay in seconds from a valid `Retry-After` value, accepting delta
 seconds or an HTTP date. For `5xx`, `429`, and rate-limit `403` responses, it can fall back to the
 seconds until `X-RateLimit-Reset` if `Retry-After` provides no usable delay and
-`X-RateLimit-Remaining` is `0`. A `403` signals a rate limit when it has a `Retry-After` field or
-`X-RateLimit-Remaining: 0`.
+`X-RateLimit-Remaining` is `0`. For a `403`, the first UTF-8-decodable `Retry-After` field signals
+a rate limit even when its value supplies no usable delay. `X-RateLimit-Remaining: 0` also signals a
+rate limit.
 
 The authenticated REST profile establishes GitHub identity. The plugin uses PKCE to bind the
 token exchange to the authorization request.
