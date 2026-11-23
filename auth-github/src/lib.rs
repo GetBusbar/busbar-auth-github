@@ -625,22 +625,28 @@ fn gh_user(login: Option<&str>, id: Option<u64>, name: Option<&str>) -> Option<G
 /// `u64` id's 20 digits. A domain whose identity could not be measured in a `u32` is refused.
 const MAX_IDENTITY_FRAME: usize = "github-v2:".len() + ":user:".len() + 20;
 
+fn parse_http_base(raw: &str) -> Option<url::Url> {
+    url::Url::parse(raw)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+}
+
 /// The provider namespace used by immutable account and organization identities.
 /// API base includes the GHES deployment path; client IDs and mutable names are not domains.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IdentityDomain(String);
 
 impl IdentityDomain {
-    /// Parse a configured API base into its canonical, path-safe identity namespace.
-    /// Credentials, query strings, fragments and control bytes are not identity domains.
-    pub fn from_api_base(base: &str) -> Option<Self> {
+    #[cfg(test)]
+    fn from_api_base(raw: &str) -> Option<Self> {
+        let url = parse_http_base(raw)?;
+        Self::canonical_api_base(raw, &url).map(|(_, domain)| domain)
+    }
+
+    /// Derive the endpoint base and namespace from the same canonical HTTP(S) URL.
+    fn canonical_api_base<'a>(raw: &str, url: &'a url::Url) -> Option<(&'a str, Self)> {
         use base64::Engine;
-        if base.chars().any(|c| c.is_control() || c.is_whitespace()) {
-            return None;
-        }
-        let url = url::Url::parse(base).ok()?;
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host_str().is_none()
+        if raw.chars().any(|c| c.is_control() || c.is_whitespace())
             || !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
@@ -652,8 +658,9 @@ impl IdentityDomain {
         let length =
             base64::encoded_len(canonical.len(), false)?.checked_add(MAX_IDENTITY_FRAME)?;
         u32::try_from(length).ok()?;
-        Some(Self(
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(canonical),
+        Some((
+            canonical,
+            Self(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(canonical)),
         ))
     }
 

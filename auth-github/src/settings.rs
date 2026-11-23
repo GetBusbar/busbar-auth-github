@@ -41,6 +41,21 @@ fn decoder_line(error: &sonic_rs::Error) -> String {
     }
 }
 
+fn parse_base(key: &str, raw: &str) -> Result<url::Url, Fail> {
+    crate::parse_http_base(raw)
+        .ok_or_else(|| config_refusal(format!("settings.{key}: not an http(s) URL with a host")))
+}
+
+fn canonical_web_base(key: &str, raw: &str) -> Result<String, Fail> {
+    let url = parse_base(key, raw)?;
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(config_refusal(format!(
+            "settings.{key}: query and fragment are refused"
+        )));
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
 /// The settings document of one instance, read and vetted.
 ///
 /// # Errors
@@ -70,25 +85,9 @@ pub(crate) fn read(config: &[u8]) -> Result<(GitHubConfig, IdentityDomain), Fail
             "settings.scopes: fetch_orgs reads /user/orgs, which needs the read:org scope (or write:org, admin:org, user): add it, or set fetch_orgs: false",
         ));
     }
-    for (key, raw) in [
-        ("api_base", &cfg.api_base),
-        ("authorize_base", &cfg.authorize_base),
-        ("token_base", &cfg.token_base),
-    ] {
-        let Some(url) = url::Url::parse(raw)
-            .ok()
-            .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
-        else {
-            return Err(config_refusal(format!(
-                "settings.{key}: not an http(s) URL with a host"
-            )));
-        };
-        if key != "api_base" && (url.query().is_some() || url.fragment().is_some()) {
-            return Err(config_refusal(format!(
-                "settings.{key}: query and fragment are refused"
-            )));
-        }
-    }
+    let api_url = parse_base("api_base", &cfg.api_base)?;
+    let authorize_base = canonical_web_base("authorize_base", &cfg.authorize_base)?;
+    let token_base = canonical_web_base("token_base", &cfg.token_base)?;
     if cfg.ca_cert_pem.is_some_and(|t| t.n == 0) {
         return Err(config_refusal("settings.ca_cert_pem: not a trust handle"));
     }
@@ -97,11 +96,18 @@ pub(crate) fn read(config: &[u8]) -> Result<(GitHubConfig, IdentityDomain), Fail
             "settings.client_secret: not a secret handle",
         ));
     }
-    let domain = IdentityDomain::from_api_base(&cfg.api_base).ok_or_else(|| {
-        config_refusal(
-            "settings.api_base: invalid identity domain (no credentials, query, fragment or whitespace)",
-        )
-    })?;
+    let (api_base, domain) =
+        IdentityDomain::canonical_api_base(&cfg.api_base, &api_url).ok_or_else(|| {
+            config_refusal(
+                "settings.api_base: invalid identity domain (no credentials, query, fragment or whitespace)",
+            )
+        })?;
+    let cfg = GitHubConfig {
+        api_base: api_base.to_owned(),
+        authorize_base,
+        token_base,
+        ..cfg
+    };
     Ok((cfg, domain))
 }
 
