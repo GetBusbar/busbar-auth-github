@@ -5,7 +5,7 @@ version = "1.6.0"
 publish.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "The GitHub-OAuth login module for busbar. It mints the PKCE pair, declares its endpoints through `check`, and uses FETCH for the token exchange and REST identity requests. It returns provider-scoped numeric user and organization identities, while core handles browser state and login outcome pages."
+description = "The GitHub-OAuth login module for busbar. It mints the PKCE pair, declares its FETCH endpoints through `check`, and returns provider-scoped numeric user and organization identities. Hosted login requires a host that supports the plugin's PKCE and STATE exchange."
 license.workspace = true
 
 [dependencies]

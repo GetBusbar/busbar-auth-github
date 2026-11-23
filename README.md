@@ -15,11 +15,14 @@ The GitHub-OAuth login module as a droppable busbar plugin: a cdylib exporting t
 
 <a href="https://codecov.io/gh/GetBusbar/busbar-auth-github"><img src="https://codecov.io/gh/GetBusbar/busbar-auth-github/branch/dev/graph/badge.svg" alt="Coverage"></a>
 
-**GitHub-OAuth login for busbar** — a login-capable auth plugin (the auth kind, REDIRECT login, plugin ABI 3). A user signs in with GitHub; busbar establishes their identity as
-`github-v2:<domain>:user:<id>` with that same user grant and `github-v2:<domain>:org:<id>` organization grants, then resolves those groups to policy
-through the operator's `auth.role_bindings.github:` bindings.
+This auth plugin exposes REDIRECT login through plugin ABI 3. Its login steps return the GitHub
+identity `github-v2:<domain>:user:<id>`, the corresponding user grant, and
+`github-v2:<domain>:org:<id>` organization grants for policy bindings.
 
-It is independent of the busbar core release.
+**Hosted login requires core support.** The core revision in `.busbar-ref` refuses
+`browser_login` for admitted native auth plugins, including this GitHub image. Activating browser
+sign-in requires a host that serves native hosted login and implements the plugin's PKCE and STATE
+exchange described below.
 
 ### Why GitHub is its own plugin (not an OIDC config)
 
@@ -39,14 +42,14 @@ from `settings.client_secret`.
 | 3 | the `/user` JSON | `GET .../user/orgs` (or identifies now if `fetch_orgs = false`) |
 | 4 | the `/user/orgs` JSON | follows its `Link: rel="next"` page by page (on the API's origin, up to 10 pages), then identifies the immutable user subject plus provider-scoped numeric organization grants |
 
-A STATE that carries no verifier this plugin minted is refused `SECURITY_CHECK` before anything
-in the callback is used. A callback with a missing or empty `code` or `redirect_uri` is declined
+COMPLETE refuses missing or malformed verifier STATE with `SECURITY_CHECK` before processing the
+callback. A callback with a missing or empty `code` or `redirect_uri` is declined
 without making a hop. The plugin also declines a `401` from `/user` or `/user/orgs`, and a token
 endpoint `400` or `401` carrying an RFC 6749 §5.2 error or a recognized GitHub authorization-code
 error. In a successful HTTP response from the token endpoint, only `bad_verification_code`,
 `invalid_grant`, and `expired_token` count as credential errors.
 
-Core treats provider outages as retryable failures (HTTP 503). Outages include transport failures,
+The plugin reports provider outages as failed login outcomes. Outages include transport failures,
 redirects, other unexpected statuses, token errors such as `incorrect_client_credentials`,
 `redirect_uri_mismatch`, or `application_suspended`, and successful HTTP responses without a usable
 bearer token, user profile, or organization list. A `403` from `/user/orgs` without a rate-limit
@@ -56,25 +59,21 @@ delta seconds or an HTTP date. If that header provides no usable delay and `X-Ra
 is `0`, it can use the seconds until `X-RateLimit-Reset`. A `403` signals a rate limit when it has
 a `Retry-After` field or `X-RateLimit-Remaining: 0`.
 
-The authenticated REST profile establishes GitHub identity. The host checks browser state and
-the plugin uses PKCE to bind the token exchange to the authorization request.
+The authenticated REST profile establishes GitHub identity. The plugin uses PKCE to bind the
+token exchange to the authorization request.
 
 ## Config
 
 Only `client_id` is required in the plugin settings. With the defaults, the browser and token
-endpoints use `https://github.com` and REST requests use `https://api.github.com`. This config
-fragment enables browser login for a GitHub OAuth client with an environment-backed secret.
+endpoints use `https://github.com` and REST requests use `https://api.github.com`. The following
+illustrates `identity-providers.<name>.settings` for a GitHub OAuth client with an
+environment-backed secret.
 
-```yaml
-identity-providers:
-  github:
-    module: github
-    browser_login: {}
-    settings:
-      client_id: "Iv1.abc123"
-      client_secret: { env: GITHUB_CLIENT_SECRET }
-auth:
-  chain: [keys, github]
+```json
+{
+  "client_id": "Iv1.abc123",
+  "client_secret": { "env": "GITHUB_CLIENT_SECRET" }
+}
 ```
 
 Each base must be an HTTP(S) URL with a host. The plugin's `check` declares the token endpoint,
@@ -162,11 +161,13 @@ The `busbar-auth-github` crate (`auth-github/`) is the reusable logic (staticall
 
 ### ABI notes / caveats
 
-- **PKCE.** At BEGIN, the plugin uses the host's random service to draw 32 bytes and encodes them
-  as 43 unpadded base64url characters for the verifier. The S256 challenge is the unpadded base64url
-  of its SHA-256 digest. Core seals the STATE answer server-side. Its layout is `0x01` (version),
-  `0x2B` (length 43), and the verifier. The authorize URL always includes the challenge and the
-  token form uses the matching verifier from STATE.
+- **PKCE and STATE.** The pinned `Auth::login` contract specifies host-minted
+  `L_CODE_CHALLENGE` and `L_CODE_VERIFIER` inputs and keeps the verifier outside STATE. This
+  plugin ignores those inputs and derives its own S256 challenge from 32 host-drawn random bytes.
+  The plugin returns STATE as `0x01` (version), `0x2B` (length 43), and the unpadded base64url
+  verifier. The authorize URL includes the challenge and the token form uses the verifier from
+  STATE. A compatible host must protect this verifier-bearing STATE server-side and return it
+  as `L_STATE` for the matching callback.
 - **Request headers on GET hops.** GitHub REST calls **require** an `Authorization: Bearer <token>`
   and a `User-Agent` header. The plugin sends both plus `Accept` and rejects access tokens
   containing ASCII control bytes before sending the request.

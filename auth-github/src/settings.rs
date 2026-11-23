@@ -4,11 +4,10 @@
 //! The login's settings: reading and vetting the bound config once, in `check` (DRY_RUN) and in `open`. This is
 //! boot-time work, never a call's path.
 //!
-//! The config is what core's binder hands the plugin (IF §12.7): the operator's JSON with the client secret
-//! (`/client_secret`) and the extra root CA (`/ca_cert_pem`) already replaced by `{"$secret": n}` and
-//! `{"$trust": n}` handles. The settings of 1.5.5 had this same shape (its `client_secret` was lent beside them
-//! under the same name, its `ca_cert_pem` was PEM text), so `open` accepts every shape 1.5.5 wrote and there is
-//! nothing to convert or write back (`Open::settled` writes nothing: the bag is canonical as it stands).
+//! Core's binder (IF §12.7) hands the plugin the operator's settings with the client secret reference
+//! (`/client_secret`) and the instance CA (`/ca_cert_pem`) already replaced by `{"$secret": n}` and
+//! `{"$trust": n}` handles. Core's 1.6 migration moves `browser_login.client_secret` into the identity
+//! provider's `settings` before binding. The plugin opens the bound settings without writing them back.
 //!
 //! There is no transport policy here (TRANSPORT-SECURITY-POLICY §5): a base on plain `http://` is a declared
 //! TLS_NONE endpoint ([`crate::plugin`]'s `check`), and core judges it.
