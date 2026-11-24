@@ -9,19 +9,21 @@
 //! ## The hop sequence
 //!
 //! 1. `login` BEGIN: the GitHub authorize URL (`client_id`, `redirect_uri`, `scope`, `state`, PKCE
-//!    `code_challenge`+`S256`). NO `client_secret`. Core minted the state key, which the plugin echoes; the
-//!    PKCE pair is the plugin's own (host `random` and `digest`), its verifier kept in the STATE answer.
+//!    `code_challenge`+`S256`). The plugin echoes the host's state key, generates its PKCE pair using host
+//!    `random` and `digest`, and returns the verifier in STATE.
 //! 2. `login` COMPLETE: the callback's `code` + `redirect_uri` + `code_verifier` (from STATE) → `POST`
 //!    `.../login/oauth/access_token`, its `client_secret` field the secret the config's `/client_secret`
 //!    handle names.
 //! 3. The token response → `GET .../user`, bearer-authenticated.
-//! 4. The `/user` response → `GET .../user/orgs` (skipped when `fetch_orgs = false`).
-//! 5. The `/user/orgs` response → provider-scoped numeric user and organization groups.
+//! 4. The `/user` response → `GET .../user/orgs`. When `fetch_orgs = false`, the login
+//!    finishes here with the user subject and grant.
+//! 5. The `/user/orgs` response → the user subject and grant plus provider-scoped numeric
+//!    organization grants.
 //!
 //! The module asserts IDENTITY only; busbar's `auth.role_bindings.github:` resolves those groups to policy
 //! AFTER. Every hop is a FETCH need: core's connector does the TLS, the egress judgement and the transport
-//! policy; `check` declares each endpoint the config names ([`plugin`]). A GitHub outage is a FAILED answer
-//! with the provider's Retry-After as a fact; core decides the page, the status and the delay.
+//! policy; `check` declares the configured FETCH endpoints ([`plugin`]). The plugin can report a provider
+//! retry delay as a fact on a FAILED answer for the host to interpret.
 //!
 //! [`login`] is the sans-IO step machine, [`settings`] the config reader, [`plugin`] the kind impl and the
 //! `plugin!` line.
@@ -34,8 +36,11 @@ pub(crate) mod plugin;
 pub(crate) mod settings;
 
 use busbar_plugin_abi::secure::SecureVec;
+use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::Deserialize;
 use sonic_rs::JsonValueTrait;
+use std::fmt;
+use std::marker::PhantomData;
 
 pub use plugin::PLUGIN;
 
@@ -82,14 +87,14 @@ pub(crate) struct TrustRef {
 /// and trust positions already replaced by handles).
 ///
 /// `#[serde(deny_unknown_fields)]` makes a typo'd/stray operator key a loud refusal, never a silent no-op.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GitHubConfig {
     /// The GitHub OAuth App / GitHub App **client id** (required). Presented on the authorize URL and
     /// the token exchange. The matching client SECRET is never here: it is the `client_secret` handle.
     pub client_id: String,
-    /// OAuth scopes to request. Default `["read:org", "read:user"]`. `read:org` is what lets the org
-    /// hop enumerate memberships into groups; drop it (and set `fetch_orgs: false`) for login-only.
+    /// OAuth scopes to request. Default `["read:org", "read:user"]`. `read:org` allows the plugin
+    /// to look up organization memberships. With `fetch_orgs` set to `false`, you can omit `read:org`.
     #[serde(default = "default_scopes")]
     pub scopes: Vec<String>,
     /// REST API base, e.g. `https://api.github.com`; for **GitHub Enterprise Server**
@@ -104,16 +109,17 @@ pub(crate) struct GitHubConfig {
     #[serde(default = "default_web_base")]
     pub token_base: String,
     /// Whether to chain `/user/orgs` and populate immutable organization grants. Default `true`.
-    /// `false` establishes identity from `/user` alone (no groups) and saves a hop.
+    /// `false` skips the organization membership lookup and returns the user subject and grant
+    /// from `/user`.
     #[serde(default = "default_true")]
     pub fetch_orgs: bool,
-    /// An ADDITIONAL trusted root CA (a trust handle: core parsed the operator's PEM), layered on top of
-    /// the public roots, never a replacement. Core's connector does the TLS.
-    #[serde(default)]
+    /// Trust handle bound from `settings.ca_cert_pem`. Core uses the instance's PEM roots as the sole
+    /// trust anchors for certificate-chain verification on FETCH requests carrying this handle.
+    #[serde(default, deserialize_with = "optional_object")]
     pub ca_cert_pem: Option<TrustRef>,
-    /// The client secret's handle (`browser_login.client_secret`, bound by core). Absent for a headless
-    /// provider: the token exchange then omits the field.
-    #[serde(default)]
+    /// Secret handle bound from the OAuth client secret reference in `settings.client_secret`.
+    /// If omitted, the token exchange omits the field.
+    #[serde(default, deserialize_with = "optional_object")]
     pub client_secret: Option<SecretRef>,
 }
 
@@ -133,20 +139,17 @@ pub(crate) struct HopSpec {
     pub headers: &'static [(&'static str, &'static str)],
 }
 
-/// The token exchange path.
-pub(crate) const TOKEN_PATH: &str = "/login/oauth/access_token";
-/// The profile path.
-pub(crate) const USER_PATH: &str = "/user";
-/// The organization listing path.
-pub(crate) const ORGS_PATH: &str = "/user/orgs";
-
 /// The token endpoint URL (`{token_base}/login/oauth/access_token`).
 pub(crate) fn token_endpoint(cfg: &GitHubConfig) -> String {
-    [cfg.token_base.trim_end_matches('/'), TOKEN_PATH].concat()
+    [
+        cfg.token_base.trim_end_matches('/'),
+        "/login/oauth/access_token",
+    ]
+    .concat()
 }
 /// The `/user` endpoint URL (`{api_base}/user`).
 pub(crate) fn user_endpoint(cfg: &GitHubConfig) -> String {
-    [cfg.api_base.trim_end_matches('/'), USER_PATH].concat()
+    [cfg.api_base.trim_end_matches('/'), "/user"].concat()
 }
 /// The `/user/orgs` endpoint URL (`{api_base}/user/orgs?per_page=100`): its first page. GitHub
 /// paginates this list (30 entries a page by default; `per_page=100` is its most). The login follows
@@ -154,16 +157,12 @@ pub(crate) fn user_endpoint(cfg: &GitHubConfig) -> String {
 /// [`login::MAX_ORG_PAGES`] pages, each subject to the reply byte cap and to [`ORGS_PER_PAGE`]
 /// entries; past that the org list is logged as truncated.
 pub(crate) fn orgs_endpoint(cfg: &GitHubConfig) -> String {
+    const PAGE: &str = "/user/orgs?per_page=100";
     const _: () = assert!(
         ORGS_PER_PAGE == 100,
         "the first page's query names ORGS_PER_PAGE"
     );
-    [
-        cfg.api_base.trim_end_matches('/'),
-        ORGS_PATH,
-        "?per_page=100",
-    ]
-    .concat()
+    [cfg.api_base.trim_end_matches('/'), PAGE].concat()
 }
 
 /// The org entries one `/user/orgs` page is asked for (`per_page`, GitHub's most). A page that
@@ -290,7 +289,7 @@ pub(crate) fn build_github_authorize_url<'a>(
 /// `grant_type`: GitHub's endpoint does not ask for it).
 pub(crate) fn build_token_exchange(
     cfg: &GitHubConfig,
-    code: SecureVec,
+    code: &str,
     redirect_uri: &str,
     code_verifier: &str,
 ) -> HopSpec {
@@ -299,7 +298,7 @@ pub(crate) fn build_token_exchange(
         url: token_endpoint(cfg),
         form: vec![
             ("client_id", SecureVec::from(cfg.client_id.as_bytes())),
-            ("code", code),
+            ("code", SecureVec::from(code.as_bytes())),
             ("redirect_uri", SecureVec::from(redirect_uri.as_bytes())),
             ("code_verifier", SecureVec::from(code_verifier.as_bytes())),
         ],
@@ -331,42 +330,29 @@ fn is_tchar(c: char) -> bool {
     u8::try_from(c).is_ok_and(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
-/// The encoded contents of a quoted Link parameter and the rest after its closing quote.
-fn quoted_link_param(param: &str) -> Option<(&str, &str)> {
-    let mut chars = param.char_indices();
-    while let Some((at, c)) = chars.next() {
-        match c {
-            '"' => return Some((&param[..at], &param[at + 1..])),
-            '\\' => {
-                // An escaped character belongs to the value even when it is a quote or backslash.
-                chars.next()?;
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 /// Read an RFC 8288 `Link` field for its `rel="next"` link (`<url>; rel="next", ...`):
-/// `Some(Some(target))` at the first link whose first `rel` names `next`, `Some(None)` when the
-/// field is read to its end with none, `None` when it cannot be read before a next link is found
-/// (not `<URI-Reference>` link-values with `;` params, separated by `,`). A `rel` may list several
-/// relation types (`rel="next last"`); its name and value are matched ASCII case-insensitively.
-/// Only a link's FIRST `rel` parameter counts (RFC 8288 §3.3), and a quoted value is read as one
-/// quoted-string (a `;`, `,` or `<` inside it is not syntax).
+/// `Some(Some(target))` for the first unanchored link whose first `rel` names `next`, `Some(None)`
+/// for a readable field with no such link, and `None` if any part of the field is unreadable.
+/// A `rel` may list several relation types (`rel="next last"`). Its name and value are matched
+/// ASCII case-insensitively.
+/// Each link requires a `rel` parameter with at least one relation type. Only the first `rel`
+/// counts (RFC 8288 §3.3), and a quoted value is read as one quoted-string.
+/// Links with an `anchor` parameter are skipped (RFC 8288 §3.2).
 pub(crate) fn read_link(link: &str) -> Option<Option<&str>> {
     const OWS: [char; 2] = [' ', '\t'];
     let mut rest = link;
+    let mut next = None;
     loop {
         rest = rest.trim_start_matches([' ', '\t', ',']);
         if rest.is_empty() {
-            return Some(None);
+            return Some(next);
         }
         let after = rest.strip_prefix('<')?;
         let close = after.find('>')?;
         let target = &after[..close];
         rest = &after[close + 1..];
         let mut rel: Option<bool> = None;
+        let mut anchored = false;
         loop {
             rest = rest.trim_start_matches(OWS);
             let Some(param) = rest.strip_prefix(';') else {
@@ -379,48 +365,52 @@ pub(crate) fn read_link(link: &str) -> Option<Option<&str>> {
                 return None;
             }
             rest = rest[name_end..].trim_start_matches(OWS);
-            let mut value = "";
+            let mut value = String::new();
             if let Some(v) = rest.strip_prefix('=') {
                 rest = v.trim_start_matches(OWS);
                 if let Some(quoted) = rest.strip_prefix('"') {
-                    (value, rest) = quoted_link_param(quoted)?;
+                    let mut chars = quoted.char_indices();
+                    let mut end = None;
+                    while let Some((at, c)) = chars.next() {
+                        match c {
+                            '\\' => value.push(chars.next()?.1),
+                            '"' => {
+                                end = Some(at);
+                                break;
+                            }
+                            c => value.push(c),
+                        }
+                    }
+                    rest = &quoted[end? + 1..];
                 } else {
                     let end = rest.find(|c: char| !is_tchar(c)).unwrap_or(rest.len());
-                    (value, rest) = rest.split_at(end);
+                    if end == 0 {
+                        return None;
+                    }
+                    value.push_str(&rest[..end]);
+                    rest = &rest[end..];
                 }
             }
-            if rel.is_none() && name.eq_ignore_ascii_case("rel") {
-                let decoded;
-                let value = if value.contains('\\') {
-                    let mut chars = value.chars();
-                    decoded = std::iter::from_fn(|| match chars.next()? {
-                        '\\' => chars.next(),
-                        c => Some(c),
-                    })
-                    .collect::<String>();
-                    decoded.as_str()
-                } else {
-                    value
-                };
-                rel = Some(
-                    value
-                        .split_ascii_whitespace()
-                        .any(|r| r.eq_ignore_ascii_case("next")),
-                );
+            if name.eq_ignore_ascii_case("anchor") {
+                anchored = true;
+            } else if rel.is_none() && name.eq_ignore_ascii_case("rel") {
+                let mut relations = value.split_ascii_whitespace().peekable();
+                relations.peek()?;
+                rel = Some(relations.any(|r| r.eq_ignore_ascii_case("next")));
             }
         }
-        if rel == Some(true) {
-            return Some(Some(target.trim()));
-        }
-        rest = rest.trim_start_matches(OWS);
         if !(rest.is_empty() || rest.starts_with(',')) {
             return None;
+        }
+        let is_next = rel?;
+        if next.is_none() && !anchored && is_next {
+            next = Some(target.trim());
         }
     }
 }
 
 /// A GitHub `/user` profile, reduced to what identity needs.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GhUser {
     /// The GitHub username (`login`), retained only as display metadata.
     pub login: String,
@@ -493,6 +483,20 @@ pub(crate) fn parse_access_token(body: &str) -> Option<SecureVec> {
     token
 }
 
+/// Validate the raw credential using the RFC 6750 §2.1 `b64token` grammar.
+fn valid_bearer_token(bytes: &[u8]) -> bool {
+    let padding_start = bytes
+        .iter()
+        .position(|&byte| byte == b'=')
+        .unwrap_or(bytes.len());
+    let (token, padding) = bytes.split_at(padding_start);
+    !token.is_empty()
+        && token
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/".contains(byte))
+        && padding.iter().all(|&byte| byte == b'=')
+}
+
 /// Minimal `application/x-www-form-urlencoded` value decode (`+` → space, `%XX` → byte), into a
 /// buffer wiped on drop, sized once so no growth leaves a copy behind. Sufficient for a GitHub
 /// access token / scope value; not a general-purpose decoder.
@@ -550,6 +554,37 @@ fn plain_login(login: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Deserialize a record from named fields in a JSON object.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        deserializer.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
+
+fn optional_object<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<Object<T>>::deserialize(deserializer).map(|object| object.map(|Object(value)| value))
+}
+
 /// The `/user` members identity reads, each as whatever JSON value the reply carried (so a member of the
 /// wrong type reads as absent, as it always did).
 #[derive(Deserialize)]
@@ -566,21 +601,19 @@ struct UserWire {
 /// text an admin compares by eye) or a line/paragraph separator is not taken (the login is shown
 /// instead); a longer one than [`MAX_NAME_CHARS`] is cut.
 pub(crate) fn parse_user(body: &str) -> Option<GhUser> {
-    let wire: UserWire = sonic_rs::from_str(body.trim()).ok()?;
-    let login = wire
-        .login
-        .as_ref()
-        .and_then(|v| v.as_str())
-        .filter(|s| plain_login(s))?;
-    let id = wire
-        .id
-        .as_ref()
-        .and_then(|v| v.as_u64())
-        .filter(|id| *id != 0)?;
-    let name = wire
-        .name
-        .as_ref()
-        .and_then(|v| v.as_str())
+    let Object(wire): Object<UserWire> = sonic_rs::from_str(body.trim()).ok()?;
+    gh_user(
+        wire.login.as_ref().and_then(|v| v.as_str()),
+        wire.id.as_ref().and_then(|v| v.as_u64()),
+        wire.name.as_ref().and_then(|v| v.as_str()),
+    )
+}
+
+/// The [`GhUser`] of a `/user` reply's `login`, `id` and `name` members (see [`parse_user`]).
+fn gh_user(login: Option<&str>, id: Option<u64>, name: Option<&str>) -> Option<GhUser> {
+    let login = login.filter(|s| plain_login(s))?.to_string();
+    let id = id.filter(|id| *id != 0)?;
+    let name = name
         .filter(|s| {
             !s.is_empty()
                 && !s.chars().any(|c| {
@@ -612,45 +645,36 @@ pub(crate) fn parse_user(body: &str) -> Option<GhUser> {
                         )
                 })
         })
-        .map(|s| {
-            let end = s
-                .char_indices()
-                .nth(MAX_NAME_CHARS)
-                .map_or(s.len(), |(at, _)| at);
-            s[..end].to_string()
-        });
-    Some(GhUser {
-        login: login.to_string(),
-        id,
-        name,
-    })
+        .map(|s| s.chars().take(MAX_NAME_CHARS).collect());
+    Some(GhUser { login, id, name })
 }
-
-const IDENTITY_PREFIX: &str = "github-v2:";
-const USER_IDENTITY_KIND: &str = ":user:";
-const ORG_IDENTITY_KIND: &str = ":org:";
 
 /// The bytes an identity adds around its domain at most: `github-v2:` and `:user:` (16) plus a
 /// `u64` id's 20 digits. A domain whose identity could not be measured in a `u32` is refused.
-const MAX_IDENTITY_FRAME: usize =
-    IDENTITY_PREFIX.len() + USER_IDENTITY_KIND.len() + u64::MAX.ilog10() as usize + 1;
+const MAX_IDENTITY_FRAME: usize = "github-v2:".len() + ":user:".len() + 20;
+
+fn parse_http_base(raw: &str) -> Option<url::Url> {
+    url::Url::parse(raw)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+}
 
 /// The provider namespace used by immutable account and organization identities.
 /// API base includes the GHES deployment path; client IDs and mutable names are not domains.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IdentityDomain(String);
 
 impl IdentityDomain {
-    /// Parse a configured API base into its canonical, path-safe identity namespace.
-    /// Credentials, query strings, fragments and control bytes are not identity domains.
-    pub fn from_api_base(base: &str) -> Option<Self> {
+    #[cfg(test)]
+    fn from_api_base(raw: &str) -> Option<Self> {
+        let url = parse_http_base(raw)?;
+        Self::canonical_api_base(raw, &url).map(|(_, domain)| domain)
+    }
+
+    /// Derive the endpoint base and namespace from the same canonical HTTP(S) URL.
+    fn canonical_api_base<'a>(raw: &str, url: &'a url::Url) -> Option<(&'a str, Self)> {
         use base64::Engine;
-        if base.chars().any(|c| c.is_control() || c.is_whitespace()) {
-            return None;
-        }
-        let url = url::Url::parse(base).ok()?;
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host_str().is_none()
+        if raw.chars().any(|c| c.is_control() || c.is_whitespace())
             || !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
@@ -662,27 +686,28 @@ impl IdentityDomain {
         let length =
             base64::encoded_len(canonical.len(), false)?.checked_add(MAX_IDENTITY_FRAME)?;
         u32::try_from(length).ok()?;
-        Some(Self(
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(canonical),
+        Some((
+            canonical,
+            Self(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(canonical)),
         ))
     }
 
     /// The immutable account subject, also emitted as its explicit user grant identity.
     pub fn user(&self, id: u64) -> String {
-        self.identity(USER_IDENTITY_KIND, id)
+        self.identity(":user:", id)
     }
 
     /// The immutable organization grant identity.
     pub fn org(&self, id: u64) -> String {
-        self.identity(ORG_IDENTITY_KIND, id)
+        self.identity(":org:", id)
     }
 
     /// `github-v2:<domain><kind><id>`, in one allocation (a `format!` estimate regrows it).
     fn identity(&self, kind: &str, id: u64) -> String {
         use std::fmt::Write as _;
-        let mut s =
-            String::with_capacity(IDENTITY_PREFIX.len() + self.0.len() + kind.len() + digits(id));
-        s.push_str(IDENTITY_PREFIX);
+        const PREFIX: &str = "github-v2:";
+        let mut s = String::with_capacity(PREFIX.len() + self.0.len() + kind.len() + digits(id));
+        s.push_str(PREFIX);
         s.push_str(&self.0);
         s.push_str(kind);
         // Writing a u64 into a String with room for it cannot fail or regrow.
@@ -708,42 +733,37 @@ struct OrgWire {
 /// The login is checked as profile metadata but never emitted as an authorization role.
 /// Any malformed entry refuses the whole page; a valid empty page has no org grants.
 pub(crate) fn parse_org_groups_into(body: &str, groups: &mut Vec<u64>) -> Option<()> {
-    let orgs: Vec<OrgWire> = sonic_rs::from_str(body.trim()).ok()?;
-    // Stage one bounded page on the stack so a bad entry cannot mutate the accumulated groups.
-    let mut page = [0; ORGS_PER_PAGE];
-    let page = page.get_mut(..orgs.len())?;
-    for (org, id) in orgs.iter().zip(page.iter_mut()) {
+    let orgs: Vec<Object<OrgWire>> = sonic_rs::from_str(body.trim()).ok()?;
+    if orgs.len() > ORGS_PER_PAGE {
+        return None;
+    }
+    let mut page = Vec::with_capacity(orgs.len());
+    for Object(org) in &orgs {
         org.login
             .as_ref()
             .and_then(|v| v.as_str())
             .filter(|s| plain_login(s))?;
-        *id = org
-            .id
-            .as_ref()
-            .and_then(|v| v.as_u64())
-            .filter(|id| *id != 0)?;
+        page.push(
+            org.id
+                .as_ref()
+                .and_then(|v| v.as_u64())
+                .filter(|id| *id != 0)?,
+        );
     }
-    groups.extend_from_slice(page);
+    groups.extend(page);
     Some(())
 }
 
 /// The identity a login reached: the subject, the display name and the roles (groups) the immutable
 /// numeric ids make. What core reads back as ID_SUBJECT, ID_CLAIM(`name`) and ID_GROUP*.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Principal {
     /// The subject: `github-v2:<domain>:user:<id>`.
     pub id: String,
     /// The display name (the profile name, else the login).
     pub name: String,
-    /// One `github-v2:<domain>:org:<id>` per organization.
-    org_groups: Vec<String>,
-}
-
-impl Principal {
-    /// The explicit user grant, followed by one grant per organization.
-    pub(crate) fn groups(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.id.as_str()).chain(self.org_groups.iter().map(String::as_str))
-    }
+    /// The groups: the subject itself, then one `github-v2:<domain>:org:<id>` per organization.
+    pub roles: Vec<String>,
 }
 
 /// Assemble immutable, provider-qualified identity and grant IDs. User and organization
@@ -755,10 +775,14 @@ pub(crate) fn build_principal(
     user: GhUser,
     org_ids: Vec<u64>,
 ) -> Principal {
+    let id = domain.user(user.id);
+    let mut roles = Vec::with_capacity(org_ids.len() + 1);
+    roles.push(id.clone());
+    roles.extend(org_ids.into_iter().map(|id| domain.org(id)));
     Principal {
-        id: domain.user(user.id),
+        id,
         name: user.name.unwrap_or(user.login),
-        org_groups: org_ids.into_iter().map(|id| domain.org(id)).collect(),
+        roles,
     }
 }
 

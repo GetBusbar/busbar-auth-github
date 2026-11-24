@@ -141,7 +141,7 @@ fn build_github_authorize_url_has_state_scope_no_secret() {
 fn the_token_exchange_hop_names_the_secret_field_and_leaves_it_empty() {
     let hop = build_token_exchange(
         &cfg(),
-        SecureVec::from(&b"authcode"[..]),
+        "authcode",
         "https://busbar.example/auth/token",
         "verifier",
     );
@@ -215,11 +215,11 @@ fn complete_login_after_userinfo_identifies() {
     assert_eq!(p.name, "The Octocat");
 
     assert_eq!(
-        p.groups().collect::<Vec<_>>(),
-        [
-            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:583231",
-            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:org:3",
-            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:org:4"
+        p.roles,
+        vec![
+            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:583231".to_string(),
+            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:org:3".to_string(),
+            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:org:4".to_string()
         ]
     );
 }
@@ -255,12 +255,7 @@ fn ghes_base_urls_config() {
         "{url}"
     );
 
-    let hop = build_token_exchange(
-        &c,
-        SecureVec::from(&b"code"[..]),
-        "https://busbar/auth/token",
-        "v",
-    );
+    let hop = build_token_exchange(&c, "code", "https://busbar/auth/token", "v");
     assert_eq!(hop.url, "https://ghe.corp.example/login/oauth/access_token");
 
     assert_eq!(user_endpoint(&c), "https://ghe.corp.example/api/v3/user");
@@ -295,16 +290,16 @@ fn identity_malformed_orgs_rejects_but_empty_array_identifies() {
     let p = principal(user, Some("[]")).expect("identifies");
     assert_eq!(p.id, "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1");
     assert_eq!(
-        p.groups().collect::<Vec<_>>(),
-        ["github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1"]
+        p.roles,
+        vec!["github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1".to_string()]
     );
 
     let p = principal(user, Some(r#"[{"login":"acme","id":1}]"#)).expect("identifies");
     assert_eq!(
-        p.groups().collect::<Vec<_>>(),
-        [
-            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1",
-            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:org:1"
+        p.roles,
+        vec![
+            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1".to_string(),
+            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:org:1".to_string()
         ]
     );
 }
@@ -324,6 +319,26 @@ fn a_user_body_without_a_numeric_id_is_refused() {
         parse_user(r#"{"login":"alice","id":42}"#).is_some(),
         "the well-formed shape must still parse"
     );
+}
+
+#[test]
+fn user_and_org_records_require_json_objects() {
+    let user = parse_user(r#"{"login":"sample","id":42,"name":"Sample"}"#).expect("object");
+    assert_eq!(user.id, 42);
+
+    let mut groups = vec![7];
+    assert_eq!(
+        parse_org_groups_into(r#"[{"login":"example-org","id":13}]"#, &mut groups),
+        Some(())
+    );
+    assert_eq!(groups, [7, 13]);
+
+    let user = parse_user(r#"["sample",42,"Sample"]"#);
+    let page = parse_org_groups_into(
+        r#"[{"login":"another-org","id":14},["sample-org",15]]"#,
+        &mut groups,
+    );
+    assert_eq!((user, page, groups), (None, None, vec![7, 13]));
 }
 
 #[test]
@@ -350,22 +365,22 @@ fn the_stable_numeric_id_distinguishes_two_accounts_sharing_one_handle() {
     );
 
     assert!(
-        a.groups()
-            .any(|id| id == "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1001"),
+        a.roles
+            .contains(&"github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1001".to_string()),
         "{:?}",
-        a
+        a.roles
     );
     assert!(
-        b.groups()
-            .any(|id| id == "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:90210"),
+        b.roles
+            .contains(&"github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:90210".to_string()),
         "{:?}",
-        b
+        b.roles
     );
     assert!(
-        !b.groups()
-            .any(|id| id == "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1001"),
+        !b.roles
+            .contains(&"github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1001".to_string()),
         "the impostor must not carry the original's stable id: {:?}",
-        b
+        b.roles
     );
 }
 
@@ -444,10 +459,6 @@ fn next_link_honours_the_first_rel_and_quoted_values_only() {
             r#"<https://a.example/2> ; REL = "Next""#,
             Some("https://a.example/2"),
         ),
-        (
-            r#"<https://a.example/2>; title="a\é"; rel="prev n\ext""#,
-            Some("https://a.example/2"),
-        ),
     ] {
         assert_eq!(next_link(link), want, "{link}");
         assert_eq!(read_link(link), Some(want), "{link}");
@@ -467,6 +478,30 @@ fn next_link_honours_the_first_rel_and_quoted_values_only() {
         read_link(r#"<https://a.example/1>; rel="prev""#),
         Some(None)
     );
+}
+
+/// RFC 8288 §3.2 requires skipping links whose anchor context is unsupported.
+#[test]
+fn an_anchored_link_does_not_supply_the_next_page() {
+    let links = concat!(
+        r#"</pages?page=4>; rel="next"; anchor="/archive","#,
+        r#" </pages?page=2>; rel="next""#,
+    );
+    assert_eq!(read_link(links), Some(Some("/pages?page=2")));
+    assert_eq!(
+        read_link(r#"</pages?page=4>; rel="next"; anchor="/archive""#),
+        Some(None)
+    );
+}
+
+#[test]
+fn next_link_requires_a_link_value_delimiter() {
+    for link in [
+        r#"</items?page=2>; rel="next" trailing"#,
+        "</items?page=2>; rel=next trailing, </items?page=3>; rel=last",
+    ] {
+        assert_eq!(read_link(link), None, "{link}");
+    }
 }
 
 /// A `/user/orgs` page holds at most the entries it asked for.
@@ -504,12 +539,13 @@ fn immutable_identity_survives_rename_and_rejects_recycled_names() {
     )
     .unwrap();
     assert_eq!(before.id, renamed.id);
-    assert!(before.groups().eq(renamed.groups()));
+    assert_eq!(before.roles, renamed.roles);
     assert_ne!(before.id, recycled.id);
     assert!(before
-        .groups()
-        .all(|role| !recycled.groups().any(|other| other == role)));
-    assert!(before.groups().all(|role| !role.starts_with("github:")));
+        .roles
+        .iter()
+        .all(|role| !recycled.roles.contains(role)));
+    assert!(before.roles.iter().all(|role| !role.starts_with("github:")));
 }
 
 #[test]

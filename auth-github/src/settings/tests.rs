@@ -4,7 +4,8 @@
 //! The signed settings schema and the real reader (`settings::read`, what `check` and `open` run) agree on
 //! representative settings, and the schema's defaults are the reader's.
 
-use super::read;
+use super::{decoder_line, read};
+use serde::de::{Error as _, Unexpected};
 use serde_json::{json, Value};
 
 const SCHEMA: &str = include_str!("../../settings.schema.json");
@@ -58,6 +59,53 @@ fn the_schema_and_the_reader_agree() {
 }
 
 #[test]
+fn the_schema_and_the_reader_agree_on_scope_tokens() {
+    for (scope, accepted) in [
+        ("read:user", true),
+        ("!#[]~", true),
+        ("", false),
+        ("read user", false),
+        ("read\n", false),
+        ("read\"user", false),
+        ("read\\user", false),
+        ("réad", false),
+    ] {
+        check(
+            &json!({"client_id": "client", "fetch_orgs": false, "scopes": [scope]}),
+            accepted,
+        );
+    }
+}
+
+#[test]
+fn the_schema_and_the_reader_accept_uppercase_https_bases() {
+    for key in ["api_base", "authorize_base", "token_base"] {
+        check(
+            &json!({"client_id": "client", (key): "HTTPS://example.com"}),
+            true,
+        );
+    }
+}
+
+#[test]
+fn the_schema_and_the_reader_agree_on_handle_bounds() {
+    for (key, marker) in [("client_secret", "$secret"), ("ca_cert_pem", "$trust")] {
+        for (handle, accepted) in [
+            (0, false),
+            (1, true),
+            (u64::from(u16::MAX) + 1, true),
+            (u64::from(u32::MAX), true),
+            (u64::from(u32::MAX) + 1, false),
+        ] {
+            check(
+                &json!({"client_id": "client", (key): {(marker): handle}}),
+                accepted,
+            );
+        }
+    }
+}
+
+#[test]
 fn an_api_base_that_is_no_identity_domain_is_refused() {
     for base in [
         "https://u:p@api.github.com",
@@ -67,6 +115,21 @@ fn an_api_base_that_is_no_identity_domain_is_refused() {
         let settings = json!({"client_id": "client", "api_base": base});
         let bytes = serde_json::to_vec(&settings).expect("settings JSON");
         assert!(read(&bytes).is_err(), "{base}");
+    }
+}
+
+#[test]
+fn oauth_bases_allow_paths_and_reject_queries_and_fragments() {
+    for key in ["authorize_base", "token_base"] {
+        for (base, accepted) in [
+            ("https://ghe.example/enterprise", true),
+            ("https://ghe.example/enterprise?mode=demo", false),
+            ("https://ghe.example/enterprise#example", false),
+        ] {
+            let mut settings = json!({"client_id": "client"});
+            settings[key] = json!(base);
+            check(&settings, accepted);
+        }
     }
 }
 
@@ -84,4 +147,25 @@ fn the_schema_declares_the_principal_format() {
 fn a_refusal_names_a_key_and_never_echoes_a_value() {
     let err = read(br#"{"client_id":"c","scopes":"swordfish"}"#).expect_err("refused");
     assert!(!format!("{err:?}").contains("swordfish"));
+}
+
+#[test]
+fn decoder_line_names_only_fields_reported_by_the_decoder() {
+    assert_eq!(
+        decoder_line(&sonic_rs::Error::missing_field("client_id")),
+        "settings: missing field `client_id`"
+    );
+    assert_eq!(
+        decoder_line(&sonic_rs::Error::unknown_field("extra", &["client_id"])),
+        "settings: unknown field `extra`"
+    );
+
+    let ordinary = sonic_rs::Error::invalid_type(Unexpected::Str("example text"), &"a boolean");
+    for example in [
+        "unknown field `example_label`",
+        "missing field `example_label`",
+    ] {
+        let wrong_type = sonic_rs::Error::invalid_type(Unexpected::Str(example), &"a boolean");
+        assert_eq!(decoder_line(&wrong_type), decoder_line(&ordinary));
+    }
 }

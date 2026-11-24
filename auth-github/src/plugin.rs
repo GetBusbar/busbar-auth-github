@@ -10,14 +10,15 @@
 //! * `login` BEGIN answers REDIRECT (the GitHub authorize URL) and STATE. Core minted the state key, which
 //!   this plugin echoes; the PKCE pair is this plugin's own (E01 phase 2): 32 bytes drawn with the host
 //!   `random`, the verifier their unpadded base64url (RFC 7636 §4.1), the S256 challenge the host `digest`
-//!   of it. The verifier rides in STATE ([`STATE_V1`] layout), which core seals server side and hands back
-//!   at COMPLETE. Core's `L_CODE_CHALLENGE` and `L_CODE_VERIFIER` are never read.
+//!   of it. This differs from the pinned `Auth::login` contract, which specifies host-supplied PKCE inputs
+//!   and keeps the verifier outside STATE. A compatible host must protect this plugin's verifier-bearing
+//!   STATE ([`STATE_V1`] layout) server-side and return it for the matching COMPLETE. The pinned core has
+//!   native hosted login disabled.
 //! * `login` COMPLETE takes the verifier from STATE alone (a STATE without one is REFUSED
 //!   `SECURITY_CHECK`), runs the hop chain over FETCH needs ([`crate::login::GithubLogin::advance`]) and answers
 //!   the identity (ID_SUBJECT, ID_GROUP*, ID_CLAIM `name`), REFUSED `BAD_CREDENTIAL` when GitHub declined the
 //!   sign-in, or FAILED `F_UNAVAILABLE` with GitHub's Retry-After as `FACT_RETRY_AFTER_S` and its status as
-//!   `FACT_BACKEND_STATUS` when GitHub could not answer (IF §8.3 login outcomes, C-LOGIN-OUTAGE). The page, the
-//!   status and the delay shown are core's.
+//!   `FACT_BACKEND_STATUS` when GitHub could not answer (IF §8.3 login outcomes, C-LOGIN-OUTAGE).
 //! * `verify`, `verify_io`, `outbound`, `refresh` and `serve` are not served: the kind's defaults answer REFUSED
 //!   `R_UNSUPPORTED`, and `describe` does not declare them.
 
@@ -34,10 +35,10 @@ use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
 use busbar_plugin_abi::secure::SecureVec;
 use busbar_plugin_abi::Auth;
 
-use crate::login::{Answer, Done, Flow, GithubLogin, ReplyFields, Step, MAX_HOP_REPLY_BYTES};
+use crate::login::{Answer, Done, Flow, GithubLogin, ReplyFields, Step, Why, MAX_HOP_REPLY_BYTES};
 use crate::{
     build_github_authorize_url, form_decode, orgs_endpoint, settings, token_endpoint,
-    user_endpoint, HopSpec,
+    user_endpoint, valid_bearer_token, HopSpec,
 };
 
 /// The settings document's JSON Schema (it covers every shape `check` accepts; the secret and trust positions
@@ -92,14 +93,14 @@ impl Open for Github {
 
 /// What a login step reads from its input records, lent from the call's own bytes (nothing is copied).
 /// Records this plugin does not use (`L_RETURN_TO`, `L_NONCE`: GitHub has no ID token to bind one to) are
-/// skipped, and so are core's `L_CODE_CHALLENGE` and `L_CODE_VERIFIER` (E01 phase 2: the PKCE pair is this
-/// plugin's, minted at BEGIN and kept in STATE; core still sends the two until it retires them).
+/// skipped, as are `L_CODE_CHALLENGE` and `L_CODE_VERIFIER`. This plugin mints the PKCE pair at BEGIN and
+/// takes the verifier from STATE at COMPLETE.
 #[derive(Default)]
 struct Inputs<'a> {
     redirect_uri: Option<&'a str>,
     state_key: Option<&'a str>,
     callback_query: Option<&'a str>,
-    /// `L_STATE`: the STATE this plugin answered at BEGIN, as core kept it.
+    /// `L_STATE`: the STATE this plugin answered at BEGIN, returned by the host.
     state: Option<&'a [u8]>,
     scope: Option<&'a str>,
     connect: bool,
@@ -130,8 +131,8 @@ fn read_inputs(bytes: &[u8]) -> Result<Inputs<'_>, Fail> {
     Ok(inputs)
 }
 
-/// The STATE layout's version byte. The STATE this plugin answers at BEGIN (core seals it server side and
-/// hands it back as `L_STATE` at COMPLETE) is length-prefixed, nothing before or after:
+/// The STATE layout's version byte. The STATE this plugin answers at BEGIN and expects as `L_STATE` at
+/// COMPLETE is length-prefixed:
 ///
 /// | offset | bytes | value |
 /// |---|---|---|
@@ -146,10 +147,8 @@ pub(crate) const STATE_V1: u8 = 1;
 pub(crate) const VERIFIER_DRAW: usize = 32;
 /// The verifier's length: [`VERIFIER_DRAW`] bytes as unpadded base64url.
 pub(crate) const VERIFIER_LEN: u8 = 43;
-/// The version and verifier length bytes at the start of STATE.
-const STATE_HEADER: [u8; 2] = [STATE_V1, VERIFIER_LEN];
 /// The STATE's whole length: the version, the length byte and the verifier.
-const STATE_LEN: usize = STATE_HEADER.len() + VERIFIER_LEN as usize;
+const STATE_LEN: usize = 2 + VERIFIER_LEN as usize;
 
 /// BEGIN's PKCE pair: the STATE carrying the verifier ([`STATE_V1`] layout, in wiping custody) and the S256
 /// `code_challenge` of that verifier. The draw and the digest are the host's; a DRBG or digest error is
@@ -164,8 +163,8 @@ fn mint_pkce(h: &Host) -> Result<(SecureVec, String), Fail> {
     let mut draw = SecureVec::zeroed(VERIFIER_DRAW);
     h.random_into(&mut draw).map_err(|_| unavailable())?;
     let mut state = SecureVec::zeroed(STATE_LEN);
-    let (head, verifier) = state.split_at_mut(STATE_HEADER.len());
-    head.copy_from_slice(&STATE_HEADER);
+    let (head, verifier) = state.split_at_mut(2);
+    head.copy_from_slice(&[STATE_V1, VERIFIER_LEN]);
     let written = URL_SAFE_NO_PAD
         .encode_slice(draw.as_slice(), verifier)
         .map_err(|_| unavailable())?;
@@ -205,14 +204,8 @@ fn callback_code(query: &str) -> (Option<SecureVec>, bool) {
     let mut error = false;
     for pair in query.trim_start_matches('?').split('&') {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let decoded;
-        let name = if name.contains(['%', '+']) {
-            decoded = form_decode(name);
-            decoded.as_slice()
-        } else {
-            name.as_bytes()
-        };
-        match name {
+        let name = form_decode(name);
+        match name.as_slice() {
             b"code" if code.is_none() => {
                 let decoded = form_decode(value);
                 // A code that is UTF-8 (every one GitHub issues) is kept as decoded, never copied again.
@@ -253,6 +246,11 @@ fn lossy(mut rest: &[u8]) -> SecureVec {
     text
 }
 
+/// Text already validated at the record boundary or decoded with the URL replacement rules.
+fn text(bytes: &SecureVec) -> &str {
+    std::str::from_utf8(bytes.as_slice()).unwrap_or("")
+}
+
 /// The token hop's form, encoded by the same URL codec directly into shared byte custody: its fields,
 /// then the client secret as `client_secret` when the instance has one. A hop with no form has no body.
 fn token_form(hop: &HopSpec, secret: Option<&[u8]>) -> Result<SecureVec, Fail> {
@@ -260,8 +258,8 @@ fn token_form(hop: &HopSpec, secret: Option<&[u8]>) -> Result<SecureVec, Fail> {
         return Ok(SecureVec::new());
     }
     if secret.is_some_and(|secret| std::str::from_utf8(secret).is_err()) {
-        return Err(Fail::refused_because(
-            refused::R_CONFIG,
+        return Err(Fail::failed_because(
+            failed::F_UNAVAILABLE,
             "settings.client_secret: the secret is not UTF-8 text",
         ));
     }
@@ -307,19 +305,19 @@ fn ended(h: &Host, done: Done) -> Result<Reply, Fail> {
             }
             let mut reply = Reply::new();
             reply.put_text(tag::ID_SUBJECT, &principal.id)?;
-            for group in principal.groups() {
+            for group in &principal.roles {
                 reply.put_text(tag::ID_GROUP, group)?;
             }
             reply.put_pair(tag::ID_CLAIM, "name", principal.name.as_bytes())?;
             Ok(reply)
         }
-        Done::Decline(text) => Err(declined(h, &text)),
+        Done::Decline(Why(text)) => Err(declined(h, &text)),
         Done::Outage {
             retry_after,
             status,
-            why,
+            why: Why(text),
         } => {
-            say(h, level::WARN, &why);
+            say(h, level::WARN, &text);
             Err(outage(
                 retry_after,
                 status,
@@ -347,20 +345,34 @@ fn outage(retry_after: Option<u64>, status: Option<u16>, text: &'static str) -> 
     fail
 }
 
-/// The Fail a refused or failed FETCH is: core's egress verdict and every connection failure are the provider
-/// not answering (an outage), a timeout stays a timeout.
+/// Map an egress refusal or exhausted FETCH limit to a provider outage. Other errors use the SDK mapping.
 fn fetch_failed(e: NeedErr) -> Fail {
     match e {
         NeedErr::Denied => Fail::failed_because(
             failed::F_UNAVAILABLE,
             "core refused the hop (check the endpoint settings and the egress policy)",
         ),
+        NeedErr::Limit => Fail::failed_because(
+            failed::F_UNAVAILABLE,
+            "the GitHub hop exceeded a FETCH limit",
+        ),
+        other => Fail::from(other),
+    }
+}
+
+/// A configured secret that custody cannot supply prevents the token exchange.
+fn secret_failed(e: NeedErr) -> Fail {
+    match e {
+        NeedErr::Absent | NeedErr::Denied | NeedErr::Unavailable => Fail::failed_because(
+            failed::F_UNAVAILABLE,
+            "settings.client_secret: the configured secret is unavailable",
+        ),
         other => Fail::from(other),
     }
 }
 
 impl Github {
-    /// The trust handle the hops go out with (`TrustHandle::NONE`: the public roots only).
+    /// The trust handle for each hop. `TrustHandle::NONE` uses core's connector trust policy.
     fn trust(&self) -> TrustHandle {
         self.login
             .cfg
@@ -376,22 +388,18 @@ impl Github {
         secret: Option<&[u8]>,
     ) -> Result<Answer, Fail> {
         let body = token_form(hop, secret)?;
+        if bearer.is_some_and(|token| !valid_bearer_token(token.as_slice())) {
+            return Err(Fail::failed_because(
+                failed::F_UNAVAILABLE,
+                "the access token has invalid bearer syntax",
+            ));
+        }
         let auth = bearer.map(|token| {
-            const PREFIX: &[u8] = b"Bearer ";
-            let mut auth = SecureVec::with_capacity(PREFIX.len() + token.len()).unwrap_or_default();
-            auth.extend_from_slice(PREFIX);
+            let mut auth = SecureVec::with_capacity(7 + token.len()).unwrap_or_default();
+            auth.extend_from_slice(b"Bearer ");
             auth.extend_from_slice(token.as_slice());
             auth
         });
-        if auth
-            .as_ref()
-            .is_some_and(|a| a.as_slice().iter().any(u8::is_ascii_control))
-        {
-            return Err(Fail::failed_because(
-                failed::F_UNAVAILABLE,
-                "the access token holds a control byte; the hop is not sent",
-            ));
-        }
         let mut headers: Vec<(&str, &[u8])> = Vec::with_capacity(hop.headers.len() + 2);
         if !body.is_empty() {
             headers.push(("content-type", b"application/x-www-form-urlencoded"));
@@ -464,7 +472,9 @@ impl Github {
                 "declined, the provider answered the callback with an error",
             ));
         }
-        Ok(self.login.start(code, inputs.redirect_uri, Some(verifier)))
+        Ok(self
+            .login
+            .start(code.as_ref().map(text), inputs.redirect_uri, Some(verifier)))
     }
 
     /// COMPLETE: the callback's code to an identity.
@@ -478,9 +488,11 @@ impl Github {
                     // The client secret is asked of custody for the one hop that carries it (the token
                     // exchange, the hop with a form) and is wiped when that hop returns.
                     let secret = match login.cfg.client_secret {
-                        Some(handle) if !hop.form.is_empty() => {
-                            Some(needs::secret(SecretHandle(handle.n)).await?)
-                        }
+                        Some(handle) if !hop.form.is_empty() => Some(
+                            needs::secret(SecretHandle(handle.n))
+                                .await
+                                .map_err(secret_failed)?,
+                        ),
                         _ => None,
                     };
                     let sent = self
@@ -489,11 +501,7 @@ impl Github {
                     match sent {
                         Ok(a) => answer = Some(a),
                         Err(fail) => {
-                            say(
-                                h,
-                                level::WARN,
-                                "the hop could not be made (refused, connect, TLS or timeout)",
-                            );
+                            say(h, level::WARN, "the GitHub hop failed");
                             return Err(fail);
                         }
                     }

@@ -359,14 +359,30 @@ fn the_state_layout_reads_back_only_its_own_verifier() {
     }
 }
 
+#[test]
+fn a_fetch_limit_is_an_unavailable_failure() {
+    let denied = fetch_failed(NeedErr::Denied);
+    assert_eq!(
+        (denied.status(), denied.code()),
+        (Status::FAILED, failed::F_UNAVAILABLE)
+    );
+
+    let timeout = fetch_failed(NeedErr::Timeout);
+    assert_eq!(
+        (timeout.status(), timeout.code()),
+        (Status::FAILED, failed::F_TIMEOUT)
+    );
+
+    let limit = fetch_failed(NeedErr::Limit);
+    assert_eq!(
+        (limit.status(), limit.code()),
+        (Status::FAILED, failed::F_UNAVAILABLE)
+    );
+}
+
 fn hop(code: &str, verifier: &str) -> HopSpec {
     let (cfg, _) = settings::read(br#"{"client_id":"client"}"#).expect("settings");
-    crate::build_token_exchange(
-        &cfg,
-        SecureVec::from(code.as_bytes()),
-        "https://client.example/callback",
-        verifier,
-    )
+    crate::build_token_exchange(&cfg, code, "https://client.example/callback", verifier)
 }
 
 #[test]
@@ -389,9 +405,11 @@ fn token_form_is_guarded_and_matches_the_existing_url_encoder() {
 }
 
 #[test]
-fn invalid_client_secret_refuses_without_changing_the_hop() {
+fn invalid_client_secret_fails_without_changing_the_hop() {
     let hop = hop("callback-code", "pkce-verifier");
-    assert!(token_form(&hop, Some(&[0xff])).is_err());
+    let fail = token_form(&hop, Some(&[0xff])).expect_err("client secret is not UTF-8");
+    assert_eq!(fail.status(), Status::FAILED);
+    assert_eq!(fail.code(), failed::F_UNAVAILABLE);
     let body = token_form(&hop, None).expect("form without secret");
     assert!(body
         .as_slice()
@@ -401,6 +419,44 @@ fn invalid_client_secret_refuses_without_changing_the_hop() {
         .as_slice()
         .windows(b"client_secret".len())
         .any(|v| v == b"client_secret"));
+}
+
+#[test]
+fn missing_configured_secret_fails_login_before_fetch() {
+    let h = Harness::admit(&PLUGIN, FakeNeeds::new()).expect("GitHub admission");
+    let config = br#"{"client_id":"client","client_secret":{"env":"GITHUB_CLIENT_SECRET"}}"#;
+    let port = h.open_auth("github", config).expect("GitHub open");
+    let begun = h.block_on(port.login(
+        call_cx(Duration::from_secs(10)),
+        LoginIn::Begin {
+            return_to: "/",
+            redirect_uri: REDIRECT,
+            state_key: "core-state-key",
+            code_challenge: CORE_CHALLENGE,
+            nonce: "core-nonce",
+            connect: None,
+            scope: None,
+        },
+    ));
+    let Ok(LoginAnswer::Redirect { state, .. }) = begun else {
+        panic!("BEGIN answers a redirect");
+    };
+    let answer = h.block_on(port.login(
+        call_cx(Duration::from_secs(10)),
+        LoginIn::Complete {
+            callback_query: "code=callback-code&state=core-state-key",
+            state: state.as_slice(),
+            redirect_uri: REDIRECT,
+            code_verifier: CORE_VERIFIER,
+            nonce: "core-nonce",
+            connect: None,
+        },
+    ));
+    match answer {
+        Err(PortError::Failed { code, .. }) => assert_eq!(code, failed::F_UNAVAILABLE),
+        _ => panic!("a missing configured secret is FAILED F_UNAVAILABLE"),
+    }
+    assert!(h.needs().seen().is_empty());
 }
 
 #[test]

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "GitHub login settings",
-  "description": "The instance settings core's binder hands the plugin: the operator's document with the client secret (/client_secret) and the extra root CA (/ca_cert_pem) already replaced by the handle objects core writes. Hop bases default to github.com; GitHub Enterprise Server writes all three. The plugin's transport facts (every endpoint these settings name) are declared by `check`; core judges them.",
+  "description": "The auth instance settings after core replaces the client secret reference and the instance CA with handles. The web bases default to https://github.com and the REST API base to https://api.github.com. The plugin declares its FETCH endpoints through `check` for core's transport policy.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -16,7 +16,11 @@
     "scopes": {
       "type": "array",
       "items": {
-        "type": "string"
+        "type": "string",
+        "minLength": 1,
+        "not": {
+          "pattern": "[^\\x21\\x23-\\x5B\\x5D-\\x7E]"
+        }
       },
       "default": [
         "read:org",
@@ -26,28 +30,34 @@
     },
     "api_base": {
       "type": "string",
-      "pattern": "^https?://",
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://",
       "default": "https://api.github.com",
       "description": "REST API base; for GitHub Enterprise Server https://<host>/api/v3. Also defines the immutable identity namespace, including its GHES path. Credentials, query, fragment and whitespace are refused."
     },
     "authorize_base": {
       "type": "string",
-      "pattern": "^https?://",
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://",
       "default": "https://github.com",
-      "description": "HTTP(S) URL with a host: where the browser is sent."
+      "description": "HTTP(S) base with a host for the browser authorization endpoint. Queries and fragments are refused.",
+      "not": {
+        "pattern": "[?#]"
+      }
     },
     "token_base": {
       "type": "string",
-      "pattern": "^https?://",
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://",
       "default": "https://github.com",
-      "description": "HTTP(S) URL with a host: the token endpoint's web base."
+      "description": "HTTP(S) base with a host for the token endpoint. Queries and fragments are refused.",
+      "not": {
+        "pattern": "[?#]"
+      }
     },
     "fetch_orgs": {
       "type": "boolean",
       "default": true
     },
     "ca_cert_pem": {
-      "description": "An additional trusted root CA, as the trust handle core's binder wrote (core parsed the operator's PEM).",
+      "description": "Trust handle for the instance CA in settings.ca_cert_pem. Core parses the PEM and uses its roots as the sole trust anchors for certificate-chain verification on FETCH requests carrying the handle.",
       "oneOf": [
         {
           "type": "null"
@@ -61,7 +71,7 @@
             "$trust": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 65535
+              "maximum": 4294967295
             }
           },
           "additionalProperties": false
@@ -69,7 +79,7 @@
       ]
     },
     "client_secret": {
-      "description": "The OAuth client secret, as the secret handle core's binder wrote (browser_login.client_secret).",
+      "description": "Secret handle bound by core from the OAuth client secret reference in the identity provider's settings.client_secret.",
       "oneOf": [
         {
           "type": "null"
@@ -83,7 +93,7 @@
             "$secret": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 65535
+              "maximum": 4294967295
             }
           },
           "additionalProperties": false

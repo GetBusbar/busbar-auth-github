@@ -58,11 +58,7 @@ fn done(step: Step) -> Done {
 }
 
 fn started(l: &GithubLogin) -> (Flow, HopSpec) {
-    let mut flow = l.start(
-        Some(SecureVec::from(&b"authcode"[..])),
-        Some(REDIRECT),
-        Some("verifier"),
-    );
+    let mut flow = l.start(Some("authcode"), Some(REDIRECT), Some("verifier"));
     let hop = send(l.advance(&mut flow, None, 1_000));
     (flow, hop)
 }
@@ -133,11 +129,11 @@ fn a_member_signs_in_with_the_user_and_org_groups() {
     assert_eq!(principal.id, format!("{DOMAIN}:user:583231"));
     assert_eq!(principal.name, "The Octocat");
     assert_eq!(
-        principal.groups().collect::<Vec<_>>(),
+        principal.roles,
         [
-            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:583231",
-            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:org:3",
-            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:org:4",
+            format!("{DOMAIN}:user:583231"),
+            format!("{DOMAIN}:org:3"),
+            format!("{DOMAIN}:org:4"),
         ]
     );
 }
@@ -190,9 +186,7 @@ fn fetch_orgs_false_identifies_after_user_with_two_hops() {
     let Done::Identity { principal, .. } = end else {
         panic!("expected an identity");
     };
-    assert!(principal
-        .groups()
-        .eq(["github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:583231"]));
+    assert_eq!(principal.roles, [format!("{DOMAIN}:user:583231")]);
 }
 
 #[test]
@@ -218,11 +212,7 @@ fn an_incomplete_callback_is_declined_with_no_hop_sent() {
         (Some(""), Some(REDIRECT), Some("v")),
         (Some("c"), Some(REDIRECT), Some("")),
     ] {
-        let mut flow = l.start(
-            code.map(|code| SecureVec::from(code.as_bytes())),
-            redirect,
-            verifier,
-        );
+        let mut flow = l.start(code, redirect, verifier);
         assert!(is_decline(&done(l.advance(&mut flow, None, 1_000))));
     }
 }
@@ -239,11 +229,34 @@ fn an_idp_5xx_or_429_is_an_outage_with_its_status_and_retry_hint() {
 }
 
 #[test]
+fn other_provider_outages_keep_their_retry_after() {
+    let l = login();
+    let outages = [(302, "47", ""), (200, "83", "{ not json")].map(|(status, seconds, body)| {
+        let (_, end) = run(
+            &l,
+            vec![
+                token(),
+                reply_with(status, &[("retry-after", seconds)], body),
+            ],
+        );
+        outage_of(end)
+    });
+    assert_eq!(outages, [(Some(47), Some(302)), (Some(83), Some(200))]);
+}
+
+#[test]
 fn a_revoked_token_is_declined_and_goes_no_further() {
     let l = login();
     let (hops, end) = run(
         &l,
-        vec![token(), reply(401, r#"{"message":"Bad credentials"}"#)],
+        vec![
+            token(),
+            reply_with(
+                401,
+                &[("retry-after", "13")],
+                r#"{"message":"Bad credentials"}"#,
+            ),
+        ],
     );
     assert_eq!(hops.len(), 2);
     assert!(is_decline(&end));
@@ -274,6 +287,19 @@ fn the_users_own_bad_code_is_declined_and_the_operators_error_is_an_outage() {
     ] {
         let (_, end) = run(&l, vec![reply(200, body)]);
         assert!(matches!(end, Done::Outage { .. }), "{body}");
+    }
+}
+
+#[test]
+fn a_2xx_token_outage_keeps_the_response_status() {
+    let l = login();
+    for (status, body) in [
+        (202, r#"{"error":"incorrect_client_credentials"}"#),
+        (203, r#"{"error":"some_foreign_code"}"#),
+        (204, ""),
+    ] {
+        let (_, end) = run(&l, vec![reply(status, body)]);
+        assert_eq!(outage_of(end), (None, Some(status)), "{status}: {body}");
     }
 }
 
@@ -416,7 +442,7 @@ fn the_org_list_is_followed_past_page_one_on_the_api_origin() {
         panic!("expected an identity");
     };
     assert!(!truncated);
-    assert_eq!(principal.groups().count(), 1 + 3);
+    assert_eq!(principal.roles.len(), 1 + 3);
 }
 
 #[test]
@@ -440,7 +466,7 @@ fn the_org_list_stops_at_ten_pages_and_says_it_is_truncated() {
         panic!("expected an identity");
     };
     assert!(truncated);
-    assert_eq!(principal.groups().count(), 1 + MAX_ORG_PAGES);
+    assert_eq!(principal.roles.len(), 1 + MAX_ORG_PAGES);
 }
 
 #[test]

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The `github` plugin through the SDK's auth suite and `migrate` suite (IF §14), on the safe test host: the
-//! generic cases (describe, open, close, the entry guard, zeroize, `check`'s declared endpoints against the
-//! fixture's Needs) on the plugin's own `PLUGIN` and, in CI, its release cdylib through admit
-//! (`BUSBAR_PLUGIN_CDYLIB`). No `unsafe`, no raw door.
+//! The SDK's auth and migration suites (IF §14) exercise `github` by passing its linked `PLUGIN`
+//! to the safe test host. The generic cases cover describe, open, close, the entry guard,
+//! zeroization, and `check`'s declared endpoints against the fixture's Needs.
 //!
 //! The login's hop logic (every answer a GitHub hop can give) is tested sans-IO in the logic crate
 //! (`auth-github/src/login/tests.rs`): a login is FETCH needs, which the auth suite's verify cases do not drive.
@@ -38,7 +37,7 @@ fn a_ghes_instance_passes_the_auth_suite() {
     suites::auth(&PLUGIN, GHES, FakeNeeds::new(), &[]);
 }
 
-/// The settings shape 1.5.5 wrote is the canonical one: `open` hands nothing back, on every load path.
+/// The linked plugin accepts the settings written by 1.5.5 as canonical.
 #[test]
 fn the_1_5_5_settings_are_current_and_nothing_is_handed_back() {
     suites::migrate(

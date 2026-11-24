@@ -4,18 +4,17 @@
 //! The login's settings: reading and vetting the bound config once, in `check` (DRY_RUN) and in `open`. This is
 //! boot-time work, never a call's path.
 //!
-//! The config is what core's binder hands the plugin (IF §12.7): the operator's JSON with the client secret
-//! (`/client_secret`) and the extra root CA (`/ca_cert_pem`) already replaced by `{"$secret": n}` and
-//! `{"$trust": n}` handles. The settings of 1.5.5 had this same shape (its `client_secret` was lent beside them
-//! under the same name, its `ca_cert_pem` was PEM text), so `open` accepts every shape 1.5.5 wrote and there is
-//! nothing to convert or write back (`Open::settled` writes nothing: the bag is canonical as it stands).
+//! Core's binder (IF §12.7) hands the plugin the operator's settings with the client secret reference
+//! (`/client_secret`) and the instance CA (`/ca_cert_pem`) already replaced by `{"$secret": n}` and
+//! `{"$trust": n}` handles. Core's 1.6 migration moves `browser_login.client_secret` into the identity
+//! provider's `settings` before binding. The plugin opens the bound settings without writing them back.
 //!
 //! There is no transport policy here (TRANSPORT-SECURITY-POLICY §5): a base on plain `http://` is a declared
 //! TLS_NONE endpoint ([`crate::plugin`]'s `check`), and core judges it.
 
 use busbar_plugin_abi::fail::{refused, Fail};
 
-use crate::{GitHubConfig, IdentityDomain};
+use crate::{GitHubConfig, IdentityDomain, Object};
 
 /// A config reader's refusal as the operator reads it: REFUSED R_CONFIG, the text naming the field. Only a key
 /// name is ever echoed, never a value (a mistyped value is not repeated).
@@ -31,8 +30,7 @@ fn decoder_line(error: &sonic_rs::Error) -> String {
     let named = ["unknown field `", "missing field `"]
         .into_iter()
         .find_map(|lead| {
-            let at = text.find(lead)?;
-            let rest = &text[at + lead.len()..];
+            let rest = text.strip_prefix(lead)?;
             let end = rest.find('`')?;
             Some(format!("{lead}{}`", &rest[..end]))
         });
@@ -43,11 +41,19 @@ fn decoder_line(error: &sonic_rs::Error) -> String {
     }
 }
 
-/// An http(s) URL with a host, read by the one URL parser.
-fn http_with_host(raw: &str) -> bool {
-    url::Url::parse(raw)
-        .ok()
-        .is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+fn parse_base(key: &str, raw: &str) -> Result<url::Url, Fail> {
+    crate::parse_http_base(raw)
+        .ok_or_else(|| config_refusal(format!("settings.{key}: not an http(s) URL with a host")))
+}
+
+fn canonical_web_base(key: &str, raw: &str) -> Result<String, Fail> {
+    let url = parse_base(key, raw)?;
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(config_refusal(format!(
+            "settings.{key}: query and fragment are refused"
+        )));
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
 /// The settings document of one instance, read and vetted.
@@ -55,9 +61,10 @@ fn http_with_host(raw: &str) -> bool {
 /// # Errors
 /// REFUSED R_CONFIG naming the field: not a JSON object, an unknown key, a wrong type, a missing or empty
 /// `client_id`, a scope that is no RFC 6749 scope token, `fetch_orgs` with no scope that reads orgs, a base
-/// that is not an http(s) URL with a host, an `api_base` that is no identity domain, a handle that is 0.
+/// that is not an http(s) URL with a host, an OAuth base with a query or fragment, an `api_base` that is
+/// no identity domain, a handle that is 0.
 pub(crate) fn read(config: &[u8]) -> Result<(GitHubConfig, IdentityDomain), Fail> {
-    let cfg: GitHubConfig =
+    let Object(cfg): Object<GitHubConfig> =
         sonic_rs::from_slice(config).map_err(|e| config_refusal(decoder_line(&e)))?;
     if cfg.client_id.is_empty() {
         return Err(config_refusal("settings.client_id: empty"));
@@ -78,17 +85,9 @@ pub(crate) fn read(config: &[u8]) -> Result<(GitHubConfig, IdentityDomain), Fail
             "settings.scopes: fetch_orgs reads /user/orgs, which needs the read:org scope (or write:org, admin:org, user): add it, or set fetch_orgs: false",
         ));
     }
-    for (key, url) in [
-        ("api_base", &cfg.api_base),
-        ("authorize_base", &cfg.authorize_base),
-        ("token_base", &cfg.token_base),
-    ] {
-        if !http_with_host(url) {
-            return Err(config_refusal(format!(
-                "settings.{key}: not an http(s) URL with a host"
-            )));
-        }
-    }
+    let api_url = parse_base("api_base", &cfg.api_base)?;
+    let authorize_base = canonical_web_base("authorize_base", &cfg.authorize_base)?;
+    let token_base = canonical_web_base("token_base", &cfg.token_base)?;
     if cfg.ca_cert_pem.is_some_and(|t| t.n == 0) {
         return Err(config_refusal("settings.ca_cert_pem: not a trust handle"));
     }
@@ -97,11 +96,18 @@ pub(crate) fn read(config: &[u8]) -> Result<(GitHubConfig, IdentityDomain), Fail
             "settings.client_secret: not a secret handle",
         ));
     }
-    let domain = IdentityDomain::from_api_base(&cfg.api_base).ok_or_else(|| {
-        config_refusal(
-            "settings.api_base: invalid identity domain (no credentials, query, fragment or whitespace)",
-        )
-    })?;
+    let (api_base, domain) =
+        IdentityDomain::canonical_api_base(&cfg.api_base, &api_url).ok_or_else(|| {
+            config_refusal(
+                "settings.api_base: invalid identity domain (no credentials, query, fragment or whitespace)",
+            )
+        })?;
+    let cfg = GitHubConfig {
+        api_base: api_base.to_owned(),
+        authorize_base,
+        token_base,
+        ..cfg
+    };
     Ok((cfg, domain))
 }
 
