@@ -184,8 +184,6 @@ fn cancelling_actual_github_token_fetch_wipes_callback_and_form_owners() {
                 callback_query: std::str::from_utf8(&query).expect("ASCII callback"),
                 state: &state,
                 redirect_uri: "https://client.example/callback",
-                // Core's verifier is never read: the one sent is the STATE's.
-                code_verifier: "core-minted-verifier-not-sent",
                 nonce: "",
                 connect: None,
             },
