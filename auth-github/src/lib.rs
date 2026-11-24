@@ -283,7 +283,7 @@ pub(crate) fn build_github_authorize_url<'a>(
 /// `grant_type`: GitHub's endpoint does not ask for it).
 pub(crate) fn build_token_exchange(
     cfg: &GitHubConfig,
-    code: &str,
+    code: SecureVec,
     redirect_uri: &str,
     code_verifier: &str,
 ) -> HopSpec {
@@ -292,7 +292,7 @@ pub(crate) fn build_token_exchange(
         url: token_endpoint(cfg),
         form: vec![
             ("client_id", SecureVec::from(cfg.client_id.as_bytes())),
-            ("code", SecureVec::from(code.as_bytes())),
+            ("code", code),
             ("redirect_uri", SecureVec::from(redirect_uri.as_bytes())),
             ("code_verifier", SecureVec::from(code_verifier.as_bytes())),
         ],
@@ -698,8 +698,15 @@ pub(crate) struct Principal {
     pub id: String,
     /// The display name (the profile name, else the login).
     pub name: String,
-    /// The groups: the subject itself, then one `github-v2:<domain>:org:<id>` per organization.
-    pub roles: Vec<String>,
+    /// One `github-v2:<domain>:org:<id>` per organization.
+    org_groups: Vec<String>,
+}
+
+impl Principal {
+    /// The explicit user grant, followed by one grant per organization.
+    pub(crate) fn groups(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.id.as_str()).chain(self.org_groups.iter().map(String::as_str))
+    }
 }
 
 /// Assemble immutable, provider-qualified identity and grant IDs. User and organization
@@ -711,14 +718,10 @@ pub(crate) fn build_principal(
     user: GhUser,
     org_ids: Vec<u64>,
 ) -> Principal {
-    let id = domain.user(user.id);
-    let mut roles = Vec::with_capacity(org_ids.len() + 1);
-    roles.push(id.clone());
-    roles.extend(org_ids.into_iter().map(|id| domain.org(id)));
     Principal {
-        id,
+        id: domain.user(user.id),
         name: user.name.unwrap_or(user.login),
-        roles,
+        org_groups: org_ids.into_iter().map(|id| domain.org(id)).collect(),
     }
 }
 

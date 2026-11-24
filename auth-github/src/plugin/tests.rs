@@ -361,7 +361,12 @@ fn the_state_layout_reads_back_only_its_own_verifier() {
 
 fn hop(code: &str, verifier: &str) -> HopSpec {
     let (cfg, _) = settings::read(br#"{"client_id":"client"}"#).expect("settings");
-    crate::build_token_exchange(&cfg, code, "https://client.example/callback", verifier)
+    crate::build_token_exchange(
+        &cfg,
+        SecureVec::from(code.as_bytes()),
+        "https://client.example/callback",
+        verifier,
+    )
 }
 
 #[test]

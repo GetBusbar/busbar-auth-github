@@ -203,8 +203,14 @@ fn callback_code(query: &str) -> (Option<SecureVec>, bool) {
     let mut error = false;
     for pair in query.trim_start_matches('?').split('&') {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let name = form_decode(name);
-        match name.as_slice() {
+        let decoded;
+        let name = if name.contains(['%', '+']) {
+            decoded = form_decode(name);
+            decoded.as_slice()
+        } else {
+            name.as_bytes()
+        };
+        match name {
             b"code" if code.is_none() => {
                 let decoded = form_decode(value);
                 // A code that is UTF-8 (every one GitHub issues) is kept as decoded, never copied again.
@@ -243,11 +249,6 @@ fn lossy(mut rest: &[u8]) -> SecureVec {
         }
     }
     text
-}
-
-/// Text already validated at the record boundary or decoded with the URL replacement rules.
-fn text(bytes: &SecureVec) -> &str {
-    std::str::from_utf8(bytes.as_slice()).unwrap_or("")
 }
 
 /// The token hop's form, encoded by the same URL codec directly into shared byte custody: its fields,
@@ -304,7 +305,7 @@ fn ended(h: &Host, done: Done) -> Result<Reply, Fail> {
             }
             let mut reply = Reply::new();
             reply.put_text(tag::ID_SUBJECT, &principal.id)?;
-            for group in &principal.roles {
+            for group in principal.groups() {
                 reply.put_text(tag::ID_GROUP, group)?;
             }
             reply.put_pair(tag::ID_CLAIM, "name", principal.name.as_bytes())?;
@@ -460,9 +461,7 @@ impl Github {
                 "declined, the provider answered the callback with an error",
             ));
         }
-        Ok(self
-            .login
-            .start(code.as_ref().map(text), inputs.redirect_uri, Some(verifier)))
+        Ok(self.login.start(code, inputs.redirect_uri, Some(verifier)))
     }
 
     /// COMPLETE: the callback's code to an identity.
