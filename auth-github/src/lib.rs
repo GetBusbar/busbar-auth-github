@@ -87,7 +87,7 @@ pub(crate) struct TrustRef {
 /// and trust positions already replaced by handles).
 ///
 /// `#[serde(deny_unknown_fields)]` makes a typo'd/stray operator key a loud refusal, never a silent no-op.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GitHubConfig {
     /// The GitHub OAuth App / GitHub App **client id** (required). Presented on the authorize URL and
@@ -139,17 +139,20 @@ pub(crate) struct HopSpec {
     pub headers: &'static [(&'static str, &'static str)],
 }
 
+/// The token exchange path.
+pub(crate) const TOKEN_PATH: &str = "/login/oauth/access_token";
+/// The profile path.
+pub(crate) const USER_PATH: &str = "/user";
+/// The organization listing path.
+pub(crate) const ORGS_PATH: &str = "/user/orgs";
+
 /// The token endpoint URL (`{token_base}/login/oauth/access_token`).
 pub(crate) fn token_endpoint(cfg: &GitHubConfig) -> String {
-    [
-        cfg.token_base.trim_end_matches('/'),
-        "/login/oauth/access_token",
-    ]
-    .concat()
+    [cfg.token_base.trim_end_matches('/'), TOKEN_PATH].concat()
 }
 /// The `/user` endpoint URL (`{api_base}/user`).
 pub(crate) fn user_endpoint(cfg: &GitHubConfig) -> String {
-    [cfg.api_base.trim_end_matches('/'), "/user"].concat()
+    [cfg.api_base.trim_end_matches('/'), USER_PATH].concat()
 }
 /// The `/user/orgs` endpoint URL (`{api_base}/user/orgs?per_page=100`): its first page. GitHub
 /// paginates this list (30 entries a page by default; `per_page=100` is its most). The login follows
@@ -157,12 +160,16 @@ pub(crate) fn user_endpoint(cfg: &GitHubConfig) -> String {
 /// [`login::MAX_ORG_PAGES`] pages, each subject to the reply byte cap and to [`ORGS_PER_PAGE`]
 /// entries; past that the org list is logged as truncated.
 pub(crate) fn orgs_endpoint(cfg: &GitHubConfig) -> String {
-    const PAGE: &str = "/user/orgs?per_page=100";
     const _: () = assert!(
         ORGS_PER_PAGE == 100,
         "the first page's query names ORGS_PER_PAGE"
     );
-    [cfg.api_base.trim_end_matches('/'), PAGE].concat()
+    [
+        cfg.api_base.trim_end_matches('/'),
+        ORGS_PATH,
+        "?per_page=100",
+    ]
+    .concat()
 }
 
 /// The org entries one `/user/orgs` page is asked for (`per_page`, GitHub's most). A page that
@@ -330,6 +337,22 @@ fn is_tchar(c: char) -> bool {
     u8::try_from(c).is_ok_and(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
+/// The encoded contents of a quoted Link parameter and the rest after its closing quote.
+fn quoted_link_param(param: &str) -> Option<(&str, &str)> {
+    let mut chars = param.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '"' => return Some((&param[..at], &param[at + 1..])),
+            '\\' => {
+                // An escaped character belongs to the value even when it is a quote or backslash.
+                chars.next()?;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Read an RFC 8288 `Link` field for its `rel="next"` link (`<url>; rel="next", ...`):
 /// `Some(Some(target))` for the first unanchored link whose first `rel` names `next`, `Some(None)`
 /// for a readable field with no such link, and `None` if any part of the field is unreadable.
@@ -365,35 +388,34 @@ pub(crate) fn read_link(link: &str) -> Option<Option<&str>> {
                 return None;
             }
             rest = rest[name_end..].trim_start_matches(OWS);
-            let mut value = String::new();
+            let mut value = "";
             if let Some(v) = rest.strip_prefix('=') {
                 rest = v.trim_start_matches(OWS);
                 if let Some(quoted) = rest.strip_prefix('"') {
-                    let mut chars = quoted.char_indices();
-                    let mut end = None;
-                    while let Some((at, c)) = chars.next() {
-                        match c {
-                            '\\' => value.push(chars.next()?.1),
-                            '"' => {
-                                end = Some(at);
-                                break;
-                            }
-                            c => value.push(c),
-                        }
-                    }
-                    rest = &quoted[end? + 1..];
+                    (value, rest) = quoted_link_param(quoted)?;
                 } else {
                     let end = rest.find(|c: char| !is_tchar(c)).unwrap_or(rest.len());
                     if end == 0 {
                         return None;
                     }
-                    value.push_str(&rest[..end]);
-                    rest = &rest[end..];
+                    (value, rest) = rest.split_at(end);
                 }
             }
             if name.eq_ignore_ascii_case("anchor") {
                 anchored = true;
             } else if rel.is_none() && name.eq_ignore_ascii_case("rel") {
+                let decoded;
+                let value = if value.contains('\\') {
+                    let mut chars = value.chars();
+                    decoded = std::iter::from_fn(|| match chars.next()? {
+                        '\\' => chars.next(),
+                        c => Some(c),
+                    })
+                    .collect::<String>();
+                    decoded.as_str()
+                } else {
+                    value
+                };
                 let mut relations = value.split_ascii_whitespace().peekable();
                 relations.peek()?;
                 rel = Some(relations.any(|r| r.eq_ignore_ascii_case("next")));
@@ -410,7 +432,7 @@ pub(crate) fn read_link(link: &str) -> Option<Option<&str>> {
 }
 
 /// A GitHub `/user` profile, reduced to what identity needs.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct GhUser {
     /// The GitHub username (`login`), retained only as display metadata.
     pub login: String,
@@ -611,7 +633,7 @@ pub(crate) fn parse_user(body: &str) -> Option<GhUser> {
 
 /// The [`GhUser`] of a `/user` reply's `login`, `id` and `name` members (see [`parse_user`]).
 fn gh_user(login: Option<&str>, id: Option<u64>, name: Option<&str>) -> Option<GhUser> {
-    let login = login.filter(|s| plain_login(s))?.to_string();
+    let login = login.filter(|s| plain_login(s))?;
     let id = id.filter(|id| *id != 0)?;
     let name = name
         .filter(|s| {
@@ -645,13 +667,28 @@ fn gh_user(login: Option<&str>, id: Option<u64>, name: Option<&str>) -> Option<G
                         )
                 })
         })
-        .map(|s| s.chars().take(MAX_NAME_CHARS).collect());
-    Some(GhUser { login, id, name })
+        .map(|s| {
+            let end = s
+                .char_indices()
+                .nth(MAX_NAME_CHARS)
+                .map_or(s.len(), |(at, _)| at);
+            s[..end].to_string()
+        });
+    Some(GhUser {
+        login: login.to_string(),
+        id,
+        name,
+    })
 }
+
+const IDENTITY_PREFIX: &str = "github-v2:";
+const USER_IDENTITY_KIND: &str = ":user:";
+const ORG_IDENTITY_KIND: &str = ":org:";
 
 /// The bytes an identity adds around its domain at most: `github-v2:` and `:user:` (16) plus a
 /// `u64` id's 20 digits. A domain whose identity could not be measured in a `u32` is refused.
-const MAX_IDENTITY_FRAME: usize = "github-v2:".len() + ":user:".len() + 20;
+const MAX_IDENTITY_FRAME: usize =
+    IDENTITY_PREFIX.len() + USER_IDENTITY_KIND.len() + u64::MAX.ilog10() as usize + 1;
 
 fn parse_http_base(raw: &str) -> Option<url::Url> {
     url::Url::parse(raw)
@@ -661,7 +698,7 @@ fn parse_http_base(raw: &str) -> Option<url::Url> {
 
 /// The provider namespace used by immutable account and organization identities.
 /// API base includes the GHES deployment path; client IDs and mutable names are not domains.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct IdentityDomain(String);
 
 impl IdentityDomain {
@@ -694,20 +731,20 @@ impl IdentityDomain {
 
     /// The immutable account subject, also emitted as its explicit user grant identity.
     pub fn user(&self, id: u64) -> String {
-        self.identity(":user:", id)
+        self.identity(USER_IDENTITY_KIND, id)
     }
 
     /// The immutable organization grant identity.
     pub fn org(&self, id: u64) -> String {
-        self.identity(":org:", id)
+        self.identity(ORG_IDENTITY_KIND, id)
     }
 
     /// `github-v2:<domain><kind><id>`, in one allocation (a `format!` estimate regrows it).
     fn identity(&self, kind: &str, id: u64) -> String {
         use std::fmt::Write as _;
-        const PREFIX: &str = "github-v2:";
-        let mut s = String::with_capacity(PREFIX.len() + self.0.len() + kind.len() + digits(id));
-        s.push_str(PREFIX);
+        let mut s =
+            String::with_capacity(IDENTITY_PREFIX.len() + self.0.len() + kind.len() + digits(id));
+        s.push_str(IDENTITY_PREFIX);
         s.push_str(&self.0);
         s.push_str(kind);
         // Writing a u64 into a String with room for it cannot fail or regrow.
@@ -734,29 +771,27 @@ struct OrgWire {
 /// Any malformed entry refuses the whole page; a valid empty page has no org grants.
 pub(crate) fn parse_org_groups_into(body: &str, groups: &mut Vec<u64>) -> Option<()> {
     let orgs: Vec<Object<OrgWire>> = sonic_rs::from_str(body.trim()).ok()?;
-    if orgs.len() > ORGS_PER_PAGE {
-        return None;
-    }
-    let mut page = Vec::with_capacity(orgs.len());
-    for Object(org) in &orgs {
+    // Stage one bounded page on the stack so a bad entry cannot mutate the accumulated groups.
+    let mut page = [0; ORGS_PER_PAGE];
+    let page = page.get_mut(..orgs.len())?;
+    for (Object(org), id) in orgs.iter().zip(page.iter_mut()) {
         org.login
             .as_ref()
             .and_then(|v| v.as_str())
             .filter(|s| plain_login(s))?;
-        page.push(
-            org.id
-                .as_ref()
-                .and_then(|v| v.as_u64())
-                .filter(|id| *id != 0)?,
-        );
+        *id = org
+            .id
+            .as_ref()
+            .and_then(|v| v.as_u64())
+            .filter(|id| *id != 0)?;
     }
-    groups.extend(page);
+    groups.extend_from_slice(page);
     Some(())
 }
 
 /// The identity a login reached: the subject, the display name and the roles (groups) the immutable
 /// numeric ids make. What core reads back as ID_SUBJECT, ID_CLAIM(`name`) and ID_GROUP*.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Principal {
     /// The subject: `github-v2:<domain>:user:<id>`.
     pub id: String,
