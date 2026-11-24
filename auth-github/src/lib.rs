@@ -444,7 +444,7 @@ pub(crate) struct GhUser {
     pub name: Option<String>,
 }
 
-/// The `error` member of a token reply, and the two the token read takes.
+/// The two members of a token reply the token read takes (its `error` is read by `login::github_error`).
 #[derive(Deserialize)]
 struct TokenWire<'a> {
     #[serde(borrow)]
@@ -766,7 +766,8 @@ struct OrgWire {
 }
 
 /// Parse one bounded organization page into immutable positive numeric IDs, appended to `groups` (left
-/// as it was when the page is refused).
+/// as it was when the page is refused). An id `groups` already holds is not appended again: an org that
+/// moves between offset pages while they are read, or a page read twice, is still one grant.
 /// The login is checked as profile metadata but never emitted as an authorization role.
 /// Any malformed entry refuses the whole page; a valid empty page has no org grants.
 pub(crate) fn parse_org_groups_into(body: &str, groups: &mut Vec<u64>) -> Option<()> {
@@ -785,7 +786,11 @@ pub(crate) fn parse_org_groups_into(body: &str, groups: &mut Vec<u64>) -> Option
             .and_then(|v| v.as_u64())
             .filter(|id| *id != 0)?;
     }
-    groups.extend_from_slice(page);
+    for &id in &*page {
+        if !groups.contains(&id) {
+            groups.push(id);
+        }
+    }
     Some(())
 }
 

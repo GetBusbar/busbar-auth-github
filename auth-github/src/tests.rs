@@ -346,6 +346,28 @@ fn user_and_org_records_require_json_objects() {
     assert_eq!((user, page, groups), (None, None, vec![7, 13]));
 }
 
+/// An org that moves onto the next offset page while the pages are read (or a page read twice) is one
+/// grant, not two.
+#[test]
+fn an_org_read_on_two_pages_is_one_grant() {
+    let mut groups = Vec::new();
+    assert_eq!(
+        parse_org_groups_into(
+            r#"[{"login":"first-org","id":3},{"login":"moved-org","id":4}]"#,
+            &mut groups,
+        ),
+        Some(())
+    );
+    assert_eq!(
+        parse_org_groups_into(
+            r#"[{"login":"moved-org","id":4},{"login":"last-org","id":5},{"login":"last-org","id":5}]"#,
+            &mut groups,
+        ),
+        Some(())
+    );
+    assert_eq!(groups, [3, 4, 5]);
+}
+
 #[test]
 fn orgs_hop_url_requests_per_page_100() {
     let url = orgs_endpoint(&cfg());

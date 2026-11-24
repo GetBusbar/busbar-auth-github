@@ -45,7 +45,9 @@ from `settings.client_secret`.
 
 COMPLETE refuses missing or malformed verifier STATE with `SECURITY_CHECK` before processing the
 callback. A callback with a missing or empty `code` or `redirect_uri` is declined
-without making a hop. The plugin also declines a `401` from `/user` or `/user/orgs`, and a token
+without making a hop. A callback carrying the provider's `error` instead of a `code` is declined, except
+`server_error`, `temporarily_unavailable`, `redirect_uri_mismatch` and `application_suspended`,
+which are outages. The plugin also declines a `401` from `/user` or `/user/orgs`, and a token
 endpoint `400` or `401` carrying an RFC 6749 §5.2 error or a recognized GitHub authorization-code
 error. In a successful HTTP response from the token endpoint, only `bad_verification_code`,
 `invalid_grant`, and `expired_token` count as credential errors.

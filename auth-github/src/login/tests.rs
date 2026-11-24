@@ -62,6 +62,7 @@ fn started(l: &GithubLogin) -> (Flow, HopSpec) {
         Some(SecureVec::from(&b"authcode"[..])),
         Some(REDIRECT),
         Some("verifier"),
+        None,
     );
     let hop = send(l.advance(&mut flow, None, 1_000));
     (flow, hop)
@@ -178,7 +179,22 @@ fn the_rest_hops_present_the_bearer_the_token_step_gave_and_no_other() {
     assert!(hop.url.contains("/user/orgs"));
     let poisoned =
         r#"[{"login":"acme","id":1,"description":"x&access_token=synthetic_ATTACKER&y"}]"#;
-    let end = done(l.advance(&mut flow, Some(reply(200, poisoned)), 1_000));
+    // The poisoned page names a next page, so the flow keeps its token past it and the check can fail.
+    let next = reply_with(
+        200,
+        &[(
+            "link",
+            r#"<https://api.github.com/user/orgs?per_page=100&page=2>; rel="next""#,
+        )],
+        poisoned,
+    );
+    let hop = send(l.advance(&mut flow, Some(next), 1_000));
+    assert!(hop.url.contains("page=2"));
+    assert_eq!(
+        l.bearer(&flow).map(SecureVec::as_slice),
+        Some(&b"synthetic_tok"[..])
+    );
+    let end = done(l.advance(&mut flow, Some(reply(200, "[]")), 1_000));
     assert!(matches!(end, Done::Identity { .. }));
 }
 
@@ -222,8 +238,39 @@ fn an_incomplete_callback_is_declined_with_no_hop_sent() {
             code.map(|code| SecureVec::from(code.as_bytes())),
             redirect,
             verifier,
+            None,
         );
         assert!(is_decline(&done(l.advance(&mut flow, None, 1_000))));
+    }
+}
+
+/// A callback carrying the provider's `error` and no code: the user's refusal is declined; the IdP
+/// unavailable (RFC 6749 §4.1.2.1) or the operator's misconfiguration GitHub redirects to the callback is an
+/// outage, as the same operator codes are at the token endpoint. No hop is sent either way.
+#[test]
+fn a_callback_error_is_declined_only_when_it_is_no_outage() {
+    let l = login();
+    for (error, outage) in [
+        ("access_denied", false),
+        ("invalid_scope", false),
+        ("unrecognised code", false),
+        ("server_error", true),
+        ("temporarily_unavailable", true),
+        ("redirect_uri_mismatch", true),
+        ("application_suspended", true),
+    ] {
+        let mut flow = l.start(
+            None,
+            Some(REDIRECT),
+            Some("verifier"),
+            Some(SecureVec::from(error.as_bytes())),
+        );
+        let end = done(l.advance(&mut flow, None, 1_000));
+        if outage {
+            assert_eq!(outage_of(end), (None, None), "{error}");
+        } else {
+            assert!(is_decline(&end), "{error}");
+        }
     }
 }
 

@@ -158,6 +158,8 @@ pub(crate) struct Flow {
     /// The token exchange the callback's code, redirect URI and verifier make, until the first step takes it
     /// (`None` when one of them was absent or empty). Its guarded values also wipe if never taken.
     first: Option<HopSpec>,
+    /// The `error` the provider answered the callback with in place of a code, until the first step judges it.
+    provider_error: Option<SecureVec>,
     state: FlowState,
     turns: usize,
 }
@@ -171,12 +173,14 @@ pub(crate) struct GithubLogin {
 impl GithubLogin {
     /// A new GitHub callback flow. `code_verifier` is the PKCE verifier the plugin minted at BEGIN and read
     /// back from STATE (never core's `L_CODE_VERIFIER`). The nonce core minted is unused: GitHub identity
-    /// comes from authenticated REST /user, not an OIDC ID token.
+    /// comes from authenticated REST /user, not an OIDC ID token. `provider_error` is the callback's `error`
+    /// when it carried no `code` (`callback_error` judges it at the first step).
     pub(crate) fn start(
         &self,
         code: Option<SecureVec>,
         redirect_uri: Option<&str>,
         code_verifier: Option<&str>,
+        provider_error: Option<SecureVec>,
     ) -> Flow {
         let code = code.filter(|code| !code.is_empty());
         let first =
@@ -188,6 +192,7 @@ impl GithubLogin {
             };
         Flow {
             first,
+            provider_error,
             state: FlowState::default(),
             turns: 0,
         }
@@ -242,9 +247,12 @@ impl GithubLogin {
         else {
             return match flow.first.take() {
                 Some(first) => Step::Send(first),
-                None => decline(
-                    "declined, the callback lacks its code, redirect_uri or code_verifier (or one is empty)",
-                ),
+                None => match flow.provider_error.take() {
+                    Some(error) => callback_error(&error),
+                    None => decline(
+                        "declined, the callback lacks its code, redirect_uri or code_verifier (or one is empty)",
+                    ),
+                },
             };
         };
         let status = *status;
@@ -638,6 +646,34 @@ fn token_refusal(status: u16, body: &str) -> Step {
         Some(status),
         format!("the token endpoint answered an error that is no declined sign-in (error {code})"),
     )
+}
+
+/// The authorization endpoint's callback `error` codes that are no declined sign-in: the IdP not answering
+/// (RFC 6749 §4.1.2.1 `server_error`, `temporarily_unavailable`) and the operator's misconfiguration GitHub
+/// redirects to the callback (`redirect_uri_mismatch`, `application_suspended`).
+const OUTAGE_CALLBACK_ERRORS: [&str; 4] = [
+    "server_error",
+    "temporarily_unavailable",
+    "redirect_uri_mismatch",
+    "application_suspended",
+];
+
+/// The turn a callback carrying the provider's `error` and no `code` is (OWNER-SIGNED 2026-10-30: only a
+/// credential error is a declined sign-in): a code in [`OUTAGE_CALLBACK_ERRORS`] is an outage, as the
+/// same operator codes are at the token endpoint; any other code (`access_denied`, the user's refusal)
+/// is declined.
+fn callback_error(code: &SecureVec) -> Step {
+    let code = loggable(error_text(code));
+    if OUTAGE_CALLBACK_ERRORS.contains(&code) {
+        return outage(
+            None,
+            None,
+            format!("the authorization endpoint answered the callback with an error that is no declined sign-in (error {code})"),
+        );
+    }
+    decline(format!(
+        "declined, the provider answered the callback with an error (error {code})"
+    ))
 }
 
 /// The token endpoint refusing this client for a reason that is the operator's to fix: an outage.

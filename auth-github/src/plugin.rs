@@ -200,10 +200,10 @@ fn state_verifier(state: Option<&[u8]>) -> Result<&str, Fail> {
     std::str::from_utf8(verifier).map_err(|_| refused())
 }
 
-/// The callback's `code`, and whether the provider answered an `error` instead.
-fn callback_code(query: &str) -> (Option<SecureVec>, bool) {
+/// The callback's first `code`, and the first `error` the provider answered.
+fn callback_code(query: &str) -> (Option<SecureVec>, Option<SecureVec>) {
     let mut code = None;
-    let mut error = false;
+    let mut error = None;
     for pair in query.trim_start_matches('?').split('&') {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         let decoded;
@@ -223,7 +223,7 @@ fn callback_code(query: &str) -> (Option<SecureVec>, bool) {
                     lossy(decoded.as_slice())
                 });
             }
-            b"error" => error = true,
+            b"error" if error.is_none() => error = Some(form_decode(value)),
             _ => {}
         }
     }
@@ -292,7 +292,8 @@ fn token_form(hop: &HopSpec, secret: Option<&[u8]>) -> Result<SecureVec, Fail> {
     Ok(body)
 }
 
-/// A failed or declined login as the answer core reads (IF §8.3 login outcomes).
+/// A finished login as the answer core reads (IF §8.3 login outcomes): the identity reply, or the failed or
+/// declined refusal.
 fn ended(h: &Host, done: Done) -> Result<Reply, Fail> {
     match done {
         Done::Identity {
@@ -463,20 +464,17 @@ impl Github {
 
     /// COMPLETE, before any hop: the STATE's verifier and the callback read into the flow that exchanges its
     /// code. The STATE is judged first: one this plugin did not answer is REFUSED `SECURITY_CHECK`, whatever
-    /// the callback says.
-    fn callback(&self, h: &Host, inputs: &Inputs<'_>) -> Result<Flow, Fail> {
+    /// the callback says. A provider `error` with no `code` beside it ends the flow at its first step.
+    fn callback(&self, inputs: &Inputs<'_>) -> Result<Flow, Fail> {
         if inputs.connect {
             return Err(Fail::unsupported());
         }
         let verifier = state_verifier(inputs.state)?;
-        let (code, provider_error) = inputs.callback_query.map_or((None, false), callback_code);
-        if code.is_none() && provider_error {
-            return Err(declined(
-                h,
-                "declined, the provider answered the callback with an error",
-            ));
-        }
-        Ok(self.login.start(code, inputs.redirect_uri, Some(verifier)))
+        let (code, provider_error) = inputs.callback_query.map_or((None, None), callback_code);
+        let provider_error = provider_error.filter(|_| code.is_none());
+        Ok(self
+            .login
+            .start(code, inputs.redirect_uri, Some(verifier), provider_error))
     }
 
     /// COMPLETE: the callback's code to an identity.
@@ -520,7 +518,7 @@ impl Auth for Github {
         match step {
             auth::LOGIN_BEGIN => input.with(|bytes| self.begin(h, &read_inputs(bytes)?)),
             auth::LOGIN_COMPLETE => {
-                let flow = input.with(|bytes| self.callback(h, &read_inputs(bytes)?))?;
+                let flow = input.with(|bytes| self.callback(&read_inputs(bytes)?))?;
                 self.complete(h, flow).await
             }
             _ => input.with(|bytes| read_inputs(bytes).and(Err(Fail::unsupported()))),

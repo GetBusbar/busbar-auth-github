@@ -459,6 +459,96 @@ fn missing_configured_secret_fails_login_before_fetch() {
     assert!(h.needs().seen().is_empty());
 }
 
+/// A login driven through the plugin to its end: BEGIN carries core's requested scope after the configured
+/// ones; COMPLETE answers the subject, the user and org grants and the `name` claim core reads; a hop the IdP
+/// cannot answer is FAILED `F_UNAVAILABLE` carrying its Retry-After and status as facts.
+#[test]
+fn a_login_through_the_plugin_answers_the_identity_and_an_outage_its_facts() {
+    const API: &str = "https://api.github.com";
+    const DOMAIN: &str = "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ";
+    let mut needs = FakeNeeds::new();
+    needs
+        .fetch(
+            "POST",
+            TOKEN_URL,
+            200,
+            &[],
+            br#"{"access_token":"synthetic_tok","token_type":"bearer"}"#,
+        )
+        .fetch(
+            "GET",
+            &format!("{API}/user"),
+            200,
+            &[],
+            br#"{"login":"octocat","id":583231,"name":"The Octocat"}"#,
+        )
+        .fetch(
+            "GET",
+            &format!("{API}/user/orgs?per_page=100"),
+            200,
+            &[],
+            br#"[{"login":"github","id":3}]"#,
+        )
+        .fetch("POST", TOKEN_URL, 503, &[("retry-after", &b"30"[..])], b"");
+    let h = Harness::admit(&PLUGIN, needs).expect("GitHub admission");
+    let port = h.open_auth("github", SETTINGS).expect("GitHub open");
+    let begun = h.block_on(port.login(
+        call_cx(Duration::from_secs(10)),
+        LoginIn::Begin {
+            return_to: "/",
+            redirect_uri: REDIRECT,
+            state_key: "core-state-key",
+            nonce: "core-nonce",
+            connect: None,
+            scope: Some("repo read:org"),
+        },
+    ));
+    let Ok(LoginAnswer::Redirect { url, state }) = begun else {
+        panic!("BEGIN answers a redirect");
+    };
+    assert_eq!(
+        query_value(&url, "scope").as_deref(),
+        Some("read:org read:user repo"),
+        "core's requested scope follows the configured ones, each once"
+    );
+    let complete = || {
+        h.block_on(port.login(
+            call_cx(Duration::from_secs(10)),
+            LoginIn::Complete {
+                callback_query: "code=callback-code&state=core-state-key",
+                state: state.as_slice(),
+                redirect_uri: REDIRECT,
+                nonce: "core-nonce",
+                connect: None,
+            },
+        ))
+    };
+    let Ok(LoginAnswer::Identity(identity)) = complete() else {
+        panic!("COMPLETE answers the identity");
+    };
+    assert_eq!(identity.subject(), format!("{DOMAIN}:user:583231"));
+    assert_eq!(
+        identity.groups().collect::<Vec<_>>(),
+        [format!("{DOMAIN}:user:583231"), format!("{DOMAIN}:org:3")]
+    );
+    assert_eq!(
+        identity.claims().collect::<Vec<_>>(),
+        [("name", &b"The Octocat"[..])]
+    );
+    match complete() {
+        Err(PortError::Failed {
+            code,
+            retry_after_s,
+            backend_status,
+            ..
+        }) => {
+            assert_eq!(code, failed::F_UNAVAILABLE);
+            assert_eq!((retry_after_s, backend_status), (Some(30), Some(503)));
+        }
+        _ => panic!("a 503 token hop is FAILED F_UNAVAILABLE with its facts"),
+    }
+}
+
 #[test]
 fn callback_decoding_preserves_url_lossy_utf8_and_first_code_rules() {
     for query in [
@@ -468,14 +558,15 @@ fn callback_decoding_preserves_url_lossy_utf8_and_first_code_rules() {
         "code",
         "code=%E2%82",
         "code=%GG",
+        "error=access%5Fdenied&error=ignored",
     ] {
         let (actual, error) = callback_code(query);
         let mut expected = None;
-        let mut expected_error = false;
+        let mut expected_error = None;
         for (name, value) in url::form_urlencoded::parse(query.trim_start_matches('?').as_bytes()) {
             match name.as_ref() {
                 "code" if expected.is_none() => expected = Some(value.into_owned()),
-                "error" => expected_error = true,
+                "error" if expected_error.is_none() => expected_error = Some(value.into_owned()),
                 _ => {}
             }
         }
@@ -483,7 +574,10 @@ fn callback_decoding_preserves_url_lossy_utf8_and_first_code_rules() {
             actual.as_ref().map(SecureVec::as_slice),
             expected.as_deref().map(str::as_bytes)
         );
-        assert_eq!(error, expected_error);
+        assert_eq!(
+            error.as_ref().map(SecureVec::as_slice),
+            expected_error.as_deref().map(str::as_bytes)
+        );
     }
 }
 
