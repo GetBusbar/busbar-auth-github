@@ -66,21 +66,13 @@ impl ReplyFields {
         let mut kept = Self::default();
         for (name, value) in fields {
             if name.eq_ignore_ascii_case("link") {
-                match std::str::from_utf8(value) {
-                    Ok(text) => match &mut kept.link {
-                        Some(link) => {
-                            link.push_str(", ");
-                            link.push_str(text.trim());
-                        }
-                        None => kept.link = Some(text.trim().to_string()),
-                    },
-                    Err(_) => match &mut kept.link {
-                        Some(link) => {
-                            link.push_str(", ");
-                            link.push('\u{fffd}');
-                        }
-                        None => kept.link = Some(String::from('\u{fffd}')),
-                    },
+                let text = std::str::from_utf8(value).map_or("\u{fffd}", str::trim);
+                match &mut kept.link {
+                    Some(link) => {
+                        link.push_str(", ");
+                        link.push_str(text);
+                    }
+                    None => kept.link = Some(text.to_string()),
                 }
                 continue;
             }
@@ -160,8 +152,8 @@ struct FlowState {
     pages: usize,
     /// The hop the next answer is the answer of (the one sent last).
     hop: Hop,
-    /// The URL the last hop was sent to (the base for relative pagination).
-    sent_to: String,
+    /// The current organization page URL, the base for relative pagination.
+    org_page_url: String,
 }
 
 /// One login in flight: the callback's first hop until it is sent, the step machine's state, the hops sent.
@@ -185,12 +177,13 @@ impl GithubLogin {
     /// comes from authenticated REST /user, not an OIDC ID token.
     pub(crate) fn start(
         &self,
-        code: Option<&str>,
+        code: Option<SecureVec>,
         redirect_uri: Option<&str>,
         code_verifier: Option<&str>,
     ) -> Flow {
+        let code = code.filter(|code| !code.is_empty());
         let first =
-            match (given(code), given(redirect_uri), given(code_verifier)) {
+            match (code, given(redirect_uri), given(code_verifier)) {
                 (Some(code), Some(redirect_uri), Some(code_verifier)) => Some(
                     build_token_exchange(&self.cfg, code, redirect_uri, code_verifier),
                 ),
@@ -222,7 +215,9 @@ impl GithubLogin {
         match step {
             Step::Send(hop) if flow.turns < MAX_HOPS => {
                 flow.turns += 1;
-                flow.state.sent_to.clone_from(&hop.url);
+                if flow.state.hop == Hop::Orgs {
+                    flow.state.org_page_url.clone_from(&hop.url);
+                }
                 Step::Send(hop)
             }
             // Every end leaves the flow holding nothing: the access token is wiped here, not at the drop.
@@ -258,8 +253,6 @@ impl GithubLogin {
         };
         let status = *status;
         let body = std::str::from_utf8(body.as_slice()).unwrap_or("");
-        let request_url = std::mem::take(&mut flow.state.sent_to);
-
         let hop = flow.state.hop;
         // OWNER-SIGNED 2026-10-30: only a credential error is a declined sign-in; every other answer that is no
         // 2xx is the IdP not answering this hop, an outage (retryable); the step carries the IdP's retry hint
@@ -302,6 +295,7 @@ impl GithubLogin {
                     user,
                     mut orgs,
                     pages,
+                    org_page_url,
                     ..
                 } = std::mem::take(&mut flow.state);
                 let (Some(user), Some(())) = (user, parse_org_groups_into(body, &mut orgs)) else {
@@ -326,7 +320,7 @@ impl GithubLogin {
                 };
                 let mut truncated = false;
                 if let Some(next) = next {
-                    let Some(next) = next_on_origin(next, &request_url, &self.cfg.api_base) else {
+                    let Some(next) = next_on_origin(next, &org_page_url, &self.cfg.api_base) else {
                         return outage(
                             None,
                             Some(status),
@@ -341,7 +335,7 @@ impl GithubLogin {
                             orgs,
                             pages,
                             hop: Hop::Orgs,
-                            sent_to: String::new(),
+                            org_page_url,
                         };
                         return Step::Send(rest_get(next.into()));
                     }

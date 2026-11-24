@@ -141,7 +141,7 @@ fn build_github_authorize_url_has_state_scope_no_secret() {
 fn the_token_exchange_hop_names_the_secret_field_and_leaves_it_empty() {
     let hop = build_token_exchange(
         &cfg(),
-        "authcode",
+        SecureVec::from(&b"authcode"[..]),
         "https://busbar.example/auth/token",
         "verifier",
     );
@@ -215,11 +215,11 @@ fn complete_login_after_userinfo_identifies() {
     assert_eq!(p.name, "The Octocat");
 
     assert_eq!(
-        p.roles,
-        vec![
-            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:583231".to_string(),
-            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:org:3".to_string(),
-            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:org:4".to_string()
+        p.groups().collect::<Vec<_>>(),
+        [
+            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:583231",
+            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:org:3",
+            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:org:4"
         ]
     );
 }
@@ -255,7 +255,12 @@ fn ghes_base_urls_config() {
         "{url}"
     );
 
-    let hop = build_token_exchange(&c, "code", "https://busbar/auth/token", "v");
+    let hop = build_token_exchange(
+        &c,
+        SecureVec::from(&b"code"[..]),
+        "https://busbar/auth/token",
+        "v",
+    );
     assert_eq!(hop.url, "https://ghe.corp.example/login/oauth/access_token");
 
     assert_eq!(user_endpoint(&c), "https://ghe.corp.example/api/v3/user");
@@ -290,16 +295,16 @@ fn identity_malformed_orgs_rejects_but_empty_array_identifies() {
     let p = principal(user, Some("[]")).expect("identifies");
     assert_eq!(p.id, "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1");
     assert_eq!(
-        p.roles,
-        vec!["github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1".to_string()]
+        p.groups().collect::<Vec<_>>(),
+        ["github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1"]
     );
 
     let p = principal(user, Some(r#"[{"login":"acme","id":1}]"#)).expect("identifies");
     assert_eq!(
-        p.roles,
-        vec![
-            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1".to_string(),
-            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:org:1".to_string()
+        p.groups().collect::<Vec<_>>(),
+        [
+            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1",
+            "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:org:1"
         ]
     );
 }
@@ -365,22 +370,22 @@ fn the_stable_numeric_id_distinguishes_two_accounts_sharing_one_handle() {
     );
 
     assert!(
-        a.roles
-            .contains(&"github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1001".to_string()),
+        a.groups()
+            .any(|id| id == "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1001"),
         "{:?}",
-        a.roles
+        a
     );
     assert!(
-        b.roles
-            .contains(&"github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:90210".to_string()),
+        b.groups()
+            .any(|id| id == "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:90210"),
         "{:?}",
-        b.roles
+        b
     );
     assert!(
-        !b.roles
-            .contains(&"github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1001".to_string()),
+        !b.groups()
+            .any(|id| id == "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1001"),
         "the impostor must not carry the original's stable id: {:?}",
-        b.roles
+        b
     );
 }
 
@@ -539,13 +544,12 @@ fn immutable_identity_survives_rename_and_rejects_recycled_names() {
     )
     .unwrap();
     assert_eq!(before.id, renamed.id);
-    assert_eq!(before.roles, renamed.roles);
+    assert!(before.groups().eq(renamed.groups()));
     assert_ne!(before.id, recycled.id);
     assert!(before
-        .roles
-        .iter()
-        .all(|role| !recycled.roles.contains(role)));
-    assert!(before.roles.iter().all(|role| !role.starts_with("github:")));
+        .groups()
+        .all(|role| !recycled.groups().any(|other| other == role)));
+    assert!(before.groups().all(|role| !role.starts_with("github:")));
 }
 
 #[test]
