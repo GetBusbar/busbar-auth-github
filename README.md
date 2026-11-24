@@ -1,7 +1,7 @@
 <!-- fleet:header:begin (rendered by `busbar-release plugin heal` from example-private/busbar-release template/ and busbar's plugins.yaml; edit it there) -->
 # busbar-auth-github
 
-The GitHub-OAuth login module as a droppable busbar plugin: a cdylib exporting the auth C ABI (login-capable). Drop it in the plugins folder and add github to auth.chain with a browser_login block (the core injects client_secret).
+The GitHub-OAuth login module as a droppable busbar plugin: a cdylib exporting the auth C ABI (login-capable). Hosted browser sign-in is not offered on 1.6.0: the core refuses browser_login for native auth plugins (see below).
 
 | kind | alias | crate | busbar | license |
 |---|---|---|---|---|
@@ -19,10 +19,11 @@ This auth plugin exposes REDIRECT login through plugin ABI 3. Its login steps re
 identity `github-v2:<domain>:user:<id>`, the corresponding user grant, and
 `github-v2:<domain>:org:<id>` organization grants for policy bindings.
 
-**Hosted login requires core support.** The core revision in `.busbar-ref` refuses
-`browser_login` for admitted native auth plugins, including this GitHub image. Activating browser
-sign-in requires a host that serves native hosted login and implements the plugin's PKCE and STATE
-exchange described below.
+**Hosted browser sign-in is not offered on 1.6.0.** The core revision in `.busbar-ref` refuses
+`browser_login` for admitted native auth plugins, including this GitHub image, so no hosted or
+browser sign-in flow can be activated with it on 1.6.0. What 1.6.0 ships is the plugin's REDIRECT
+login steps (ABI 3), including its own PKCE and STATE exchange described below, ready for a future host
+that serves native hosted login.
 
 ### Why GitHub is its own plugin (not an OIDC config)
 
