@@ -444,6 +444,10 @@ fn next_link_honours_the_first_rel_and_quoted_values_only() {
             r#"<https://a.example/2> ; REL = "Next""#,
             Some("https://a.example/2"),
         ),
+        (
+            r#"<https://a.example/2>; title="a\é"; rel="prev n\ext""#,
+            Some("https://a.example/2"),
+        ),
     ] {
         assert_eq!(next_link(link), want, "{link}");
         assert_eq!(read_link(link), Some(want), "{link}");

@@ -22,6 +22,7 @@
 //! status is the IdP not answering: an outage, carrying the IdP's retry hint (`retry-after` seconds or
 //! HTTP-date, or the seconds to `x-ratelimit-reset`) when it gave one.
 
+use std::borrow::Cow;
 use std::time::UNIX_EPOCH;
 
 use busbar_plugin_abi::secure::SecureVec;
@@ -30,7 +31,7 @@ use serde::Deserialize;
 use crate::{
     build_principal, build_token_exchange, form_decode, orgs_endpoint, parse_access_token,
     parse_org_groups_into, parse_user, read_link, rest_get, user_endpoint, GhUser, GitHubConfig,
-    HopSpec, IdentityDomain, Principal,
+    HopSpec, IdentityDomain, Principal, ORGS_PATH, TOKEN_PATH, USER_PATH,
 };
 
 /// The most `/user/orgs` pages read per login (requests ask for [`crate::ORGS_PER_PAGE`] entries a
@@ -46,7 +47,7 @@ pub(crate) const MAX_HOP_REPLY_BYTES: usize = 256 * 1024;
 
 /// The reply header fields the step machine reads, and no others: GitHub's rate-limit answer
 /// (`retry-after`, `x-ratelimit-remaining`, `x-ratelimit-reset`) and its pagination (`link`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ReplyFields {
     /// `retry-after`.
     pub retry_after: Option<String>,
@@ -105,12 +106,8 @@ pub(crate) struct Answer {
     pub body: SecureVec,
 }
 
-/// Why an outcome is what it is: the line the driver logs (info for a decline, warn for an outage).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Why(pub String);
-
 /// Where the login ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Done {
     /// Identified. `truncated`: the org list was cut at [`MAX_ORG_PAGES`] pages, so the groups are the orgs read.
     Identity {
@@ -119,8 +116,8 @@ pub(crate) enum Done {
         /// Whether the org list was cut.
         truncated: bool,
     },
-    /// The IdP answered and the sign-in is declined.
-    Decline(Why),
+    /// The IdP answered and the sign-in is declined, with an explanation to log at info.
+    Decline(Cow<'static, str>),
     /// The IdP could not be reached, or the login could not finish.
     Outage {
         /// The seconds the IdP asked to be left alone for (its `Retry-After`, or its rate-limit reset), when it
@@ -128,8 +125,8 @@ pub(crate) enum Done {
         retry_after: Option<u64>,
         /// The status the IdP answered, when it answered one.
         status: Option<u16>,
-        /// The line to log.
-        why: Why,
+        /// The explanation to log at warn.
+        why: Cow<'static, str>,
     },
 }
 
@@ -241,8 +238,7 @@ impl GithubLogin {
             return match flow.first.take() {
                 Some(first) => Step::Send(first),
                 None => decline(
-                    "declined, the callback lacks its code, redirect_uri or code_verifier (or one is empty)"
-                        .to_string(),
+                    "declined, the callback lacks its code, redirect_uri or code_verifier (or one is empty)",
                 ),
             };
         };
@@ -271,7 +267,7 @@ impl GithubLogin {
                     return outage(
                         None,
                         Some(status),
-                        "/user answered 2xx with no user (a login and a numeric id)".to_string(),
+                        "/user answered 2xx with no user (a login and a numeric id)",
                     );
                 };
                 if !self.cfg.fetch_orgs {
@@ -294,7 +290,7 @@ impl GithubLogin {
                     return outage(
                         None,
                         Some(status),
-                        "/user/orgs answered 2xx with no org list".to_string(),
+                        "/user/orgs answered 2xx with no org list",
                     );
                 };
                 let pages = pages + 1;
@@ -316,8 +312,7 @@ impl GithubLogin {
                         return outage(
                             None,
                             Some(status),
-                            "/user/orgs answered an invalid or foreign-origin next link; login cannot finish"
-                                .to_string(),
+                            "/user/orgs answered an invalid or foreign-origin next link; login cannot finish",
                         );
                     };
                     if pages < MAX_ORG_PAGES {
@@ -358,16 +353,20 @@ fn identify(principal: Principal, truncated: bool) -> Step {
 }
 
 /// The IdP declined the sign-in.
-fn decline(why: String) -> Step {
-    Step::Done(Done::Decline(Why(why)))
+fn decline(why: impl Into<Cow<'static, str>>) -> Step {
+    Step::Done(Done::Decline(why.into()))
 }
 
 /// The IdP could not answer, or answered something that is no sign-in answer.
-fn outage(retry_after: Option<u64>, status: Option<u16>, why: String) -> Step {
+fn outage(
+    retry_after: Option<u64>,
+    status: Option<u16>,
+    why: impl Into<Cow<'static, str>>,
+) -> Step {
     Step::Done(Done::Outage {
         retry_after,
         status,
-        why: Why(why),
+        why: why.into(),
     })
 }
 
@@ -387,9 +386,9 @@ impl Hop {
     /// The hop as a log names it (never the URL string).
     fn path(self) -> &'static str {
         match self {
-            Hop::Token => "/login/oauth/access_token",
-            Hop::User => "/user",
-            Hop::Orgs => "/user/orgs",
+            Hop::Token => TOKEN_PATH,
+            Hop::User => USER_PATH,
+            Hop::Orgs => ORGS_PATH,
         }
     }
 }
@@ -543,8 +542,7 @@ fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str, now_s
                 return outage(
                     None,
                     Some(status),
-                    "/user/orgs answered 403: the access token lacks the read:org scope (check the OAuth App and the scopes setting)"
-                        .to_string(),
+                    "/user/orgs answered 403: the access token lacks the read:org scope (check the OAuth App and the scopes setting)",
                 );
             }
             outage(
@@ -615,8 +613,7 @@ fn token_refusal(body: &str) -> Step {
         return outage(
             None,
             None,
-            "the token endpoint answered 2xx with neither a bearer access_token nor an error"
-                .to_string(),
+            "the token endpoint answered 2xx with neither a bearer access_token nor an error",
         );
     };
     let code = loggable(error_text(&code));

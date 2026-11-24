@@ -34,7 +34,7 @@ use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
 use busbar_plugin_abi::secure::SecureVec;
 use busbar_plugin_abi::Auth;
 
-use crate::login::{Answer, Done, Flow, GithubLogin, ReplyFields, Step, Why, MAX_HOP_REPLY_BYTES};
+use crate::login::{Answer, Done, Flow, GithubLogin, ReplyFields, Step, MAX_HOP_REPLY_BYTES};
 use crate::{
     build_github_authorize_url, form_decode, orgs_endpoint, settings, token_endpoint,
     user_endpoint, HopSpec,
@@ -146,8 +146,10 @@ pub(crate) const STATE_V1: u8 = 1;
 pub(crate) const VERIFIER_DRAW: usize = 32;
 /// The verifier's length: [`VERIFIER_DRAW`] bytes as unpadded base64url.
 pub(crate) const VERIFIER_LEN: u8 = 43;
+/// The version and verifier length bytes at the start of STATE.
+const STATE_HEADER: [u8; 2] = [STATE_V1, VERIFIER_LEN];
 /// The STATE's whole length: the version, the length byte and the verifier.
-const STATE_LEN: usize = 2 + VERIFIER_LEN as usize;
+const STATE_LEN: usize = STATE_HEADER.len() + VERIFIER_LEN as usize;
 
 /// BEGIN's PKCE pair: the STATE carrying the verifier ([`STATE_V1`] layout, in wiping custody) and the S256
 /// `code_challenge` of that verifier. The draw and the digest are the host's; a DRBG or digest error is
@@ -162,8 +164,8 @@ fn mint_pkce(h: &Host) -> Result<(SecureVec, String), Fail> {
     let mut draw = SecureVec::zeroed(VERIFIER_DRAW);
     h.random_into(&mut draw).map_err(|_| unavailable())?;
     let mut state = SecureVec::zeroed(STATE_LEN);
-    let (head, verifier) = state.split_at_mut(2);
-    head.copy_from_slice(&[STATE_V1, VERIFIER_LEN]);
+    let (head, verifier) = state.split_at_mut(STATE_HEADER.len());
+    head.copy_from_slice(&STATE_HEADER);
     let written = URL_SAFE_NO_PAD
         .encode_slice(draw.as_slice(), verifier)
         .map_err(|_| unavailable())?;
@@ -311,13 +313,13 @@ fn ended(h: &Host, done: Done) -> Result<Reply, Fail> {
             reply.put_pair(tag::ID_CLAIM, "name", principal.name.as_bytes())?;
             Ok(reply)
         }
-        Done::Decline(Why(text)) => Err(declined(h, &text)),
+        Done::Decline(text) => Err(declined(h, &text)),
         Done::Outage {
             retry_after,
             status,
-            why: Why(text),
+            why,
         } => {
-            say(h, level::WARN, &text);
+            say(h, level::WARN, &why);
             Err(outage(
                 retry_after,
                 status,
@@ -375,8 +377,9 @@ impl Github {
     ) -> Result<Answer, Fail> {
         let body = token_form(hop, secret)?;
         let auth = bearer.map(|token| {
-            let mut auth = SecureVec::with_capacity(7 + token.len()).unwrap_or_default();
-            auth.extend_from_slice(b"Bearer ");
+            const PREFIX: &[u8] = b"Bearer ";
+            let mut auth = SecureVec::with_capacity(PREFIX.len() + token.len()).unwrap_or_default();
+            auth.extend_from_slice(PREFIX);
             auth.extend_from_slice(token.as_slice());
             auth
         });
