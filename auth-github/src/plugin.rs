@@ -31,7 +31,7 @@ use busbar_plugin_abi::need::need as needs;
 use busbar_plugin_abi::need::need::NeedErr;
 use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+use busbar_plugin_abi::records::{endpoint_purpose, tag, Records, Reply, Writer};
 use busbar_plugin_abi::secure::SecureVec;
 use busbar_plugin_abi::Auth;
 
@@ -87,7 +87,12 @@ impl Open for Github {
             .facts(auth::FB_LOGIN_REDIRECT)
             .schema(SETTINGS_SCHEMA)
             .secret_path("/client_secret")
-            .trust_path("/ca_cert_pem");
+            .trust_path("/ca_cert_pem")
+            // INTERFACE-MOVE row 17: the operator-written hosts core dials for this instance (FETCH) and the browser
+            // login target (BROWSER_REDIRECT). Their dial classes never take private reach, so nothing widens.
+            .endpoint_path(endpoint_purpose::FETCH, "/api_base")
+            .endpoint_path(endpoint_purpose::FETCH, "/token_base")
+            .endpoint_path(endpoint_purpose::BROWSER_REDIRECT, "/authorize_base");
     }
 }
 
