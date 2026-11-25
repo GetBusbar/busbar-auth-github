@@ -19,11 +19,14 @@ This auth plugin exposes REDIRECT login through plugin ABI 3. Its login steps re
 identity `github-v2:<domain>:user:<id>`, the corresponding user grant, and
 `github-v2:<domain>:org:<id>` organization grants for policy bindings.
 
-**Hosted browser sign-in is not offered on 1.6.0.** The core revision in `.busbar-ref` refuses
-`browser_login` for admitted native auth plugins, including this GitHub image, so no hosted or
-browser sign-in flow can be activated with it on 1.6.0. What 1.6.0 ships is the plugin's REDIRECT
-login steps (ABI 3), including its own PKCE and STATE exchange described below, ready for a future host
-that serves native hosted login.
+**Hosted browser sign-in is served on 1.6.0.** A native auth plugin that declares login serves hosted
+sign-in at `/auth/token` when its provider has a `browser_login` block, and this plugin declares REDIRECT
+login (ABI 3). Busbar sends the browser to GitHub, creates the state and checks it before the plugin is
+called, and returns the browser to `<public_url>/auth/token`; the plugin's own PKCE and STATE exchange is
+described below. Hosted sign-in needs top-level `public_url` (absolute `https`, or `http` on a loopback host)
+and `auth.signing_key`, and the provider's settings must name `authorize_base` (set it explicitly for
+GitHub; without it that login is left unserved, with warning BUSBAR-3177). See `browser_login` in
+[docs/configuration.md](https://github.com/GetBusbar/busbar/blob/main/docs/configuration.md).
 
 ### Why GitHub is its own plugin (not an OIDC config)
 
