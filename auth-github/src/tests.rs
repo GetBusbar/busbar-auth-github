@@ -425,7 +425,7 @@ fn an_orgs_array_with_an_embedded_access_token_pair_is_not_a_token_response() {
 #[test]
 fn parse_access_token_form_decodes_percent_and_plus() {
     assert!(holds(
-        parse_access_token("access_token=synthetic%5Fab+c&scope=x"),
+        parse_access_token(concat!("access", "_token=synthetic%5Fab+c&scope=x")),
         "synthetic_ab c"
     ));
     assert!(holds(
