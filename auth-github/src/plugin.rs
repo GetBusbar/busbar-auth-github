@@ -26,7 +26,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use busbar_plugin_abi::auth::{self, tag as auth_tag};
 use busbar_plugin_abi::fail::{fact, failed, refused, Fail};
-use busbar_plugin_abi::host::{level, Hash, Host, HostExt};
+use busbar_plugin_abi::host::{level, Digest, Hash, Host, HostExt};
 use busbar_plugin_abi::need::need as needs;
 use busbar_plugin_abi::need::need::NeedErr;
 use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
@@ -174,8 +174,8 @@ fn mint_pkce(h: &Host) -> Result<(SecureVec, String), Fail> {
     if written != verifier.len() {
         return Err(unavailable());
     }
-    let digest = h
-        .digest(Hash::Sha256, verifier)
+    let mut digest = Digest::empty();
+    h.digest_into(Hash::Sha256, verifier, &mut digest)
         .map_err(|_| unavailable())?;
     let challenge = URL_SAFE_NO_PAD.encode(digest.as_slice());
     Ok((state, challenge))
