@@ -1,7 +1,7 @@
 <!-- fleet:header:begin (rendered by `busbar-release plugin heal` from example-private/busbar-release template/ and busbar's plugins.yaml; edit it there) -->
 # busbar-auth-github
 
-The GitHub-OAuth login module as a droppable busbar plugin: a cdylib exporting the auth C ABI (login-capable). Hosted browser sign-in is not offered on 1.6.0: the core refuses browser_login for native auth plugins (see below).
+The GitHub OAuth login plugin implements the auth ABI's login capability. With a browser_login block and an https public_url, Busbar serves hosted redirect sign-in through it at /auth/token.
 
 | kind | alias | crate | busbar | license |
 |---|---|---|---|---|
