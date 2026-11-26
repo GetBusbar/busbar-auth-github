@@ -6,7 +6,8 @@
 //! through a host-provided handle and uses FETCH for the token exchange and the `/user` and
 //! `/user/orgs` requests.
 //!
-//! The core revision pinned in `.busbar-ref` refuses `browser_login` for native auth plugins.
+//! Hosted sign-in needs a provider `browser_login` block, `authorize_base`, and top-level
+//! `public_url` and `auth.signing_key` settings.
 //! Hosted sign-in requires a compatible host that serves native login, protects the plugin's
 //! verifier-bearing STATE server-side, and returns it for the matching callback.
 //!
