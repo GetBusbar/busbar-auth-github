@@ -12,8 +12,8 @@
 //!   `random`, the verifier their unpadded base64url (RFC 7636 §4.1), the S256 challenge the host `digest`
 //!   of it. This differs from the pinned `Auth::login` contract, which specifies host-supplied PKCE inputs
 //!   and keeps the verifier outside STATE. A compatible host must protect this plugin's verifier-bearing
-//!   STATE ([`STATE_V1`] layout) server-side and return it for the matching COMPLETE. The pinned core has
-//!   native hosted login disabled.
+//!   STATE ([`STATE_V1`] layout) server-side and return it for the matching COMPLETE. Hosted sign-in needs
+//!   a provider `browser_login` block, `authorize_base`, and top-level `public_url` and `auth.signing_key`.
 //! * `login` COMPLETE takes the verifier from STATE alone (a STATE without one is REFUSED
 //!   `SECURITY_CHECK`), runs the hop chain over FETCH needs ([`crate::login::GithubLogin::advance`]) and answers
 //!   the identity (ID_SUBJECT, ID_GROUP*, ID_CLAIM `name`), REFUSED `BAD_CREDENTIAL` when GitHub declined the
