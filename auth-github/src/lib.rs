@@ -35,7 +35,7 @@ pub(crate) mod login;
 pub(crate) mod plugin;
 pub(crate) mod settings;
 
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_sdk::secure::SecureVec;
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::Deserialize;
 use sonic_rs::JsonValueTrait;

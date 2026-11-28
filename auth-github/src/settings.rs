@@ -12,7 +12,7 @@
 //! There is no transport policy here (TRANSPORT-SECURITY-POLICY §5): a base on plain `http://` is a declared
 //! TLS_NONE endpoint ([`crate::plugin`]'s `check`), and core judges it.
 
-use busbar_plugin_abi::fail::{refused, Fail};
+use busbar_plugin_sdk::fail::{refused, Fail};
 
 use crate::{GitHubConfig, IdentityDomain, Object};
 

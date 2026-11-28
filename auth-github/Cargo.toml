@@ -11,7 +11,7 @@ license.workspace = true
 [dependencies]
 # The one busbar crate a plugin names is the plugin ABI (IF §15 rule 1a). Pinned by git rev to the busbar
 # commit in `.busbar-ref`.
-busbar-plugin-abi = { workspace = true }
+busbar-plugin-sdk = { workspace = true }
 base64 = { workspace = true }
 httpdate = { workspace = true }
 serde = { workspace = true }
@@ -19,12 +19,8 @@ sonic-rs = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
-busbar-plugin-test = { workspace = true }
 jsonschema = { workspace = true }
 serde_json = { workspace = true }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-tikv-jemallocator = { workspace = true }
 
 [lints]
 workspace = true

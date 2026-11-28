@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The kind impl: the GitHub login on the auth kind (`busbar_plugin_abi::Auth`, ABI 3), its `Open`, its
+//! The kind impl: the GitHub login on the auth kind (`busbar_plugin_sdk::Auth`, ABI 3), its `Open`, its
 //! `check` (every endpoint the config names, TRANSPORT-SECURITY-POLICY §5) and the one `plugin!` line.
 //!
 //! * `describe` declares the one method this plugin serves, `login`, the REDIRECT login kind
@@ -24,16 +24,16 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use busbar_plugin_abi::auth::{self, tag as auth_tag};
-use busbar_plugin_abi::fail::{fact, failed, refused, Fail};
-use busbar_plugin_abi::host::{level, Digest, Hash, Host, HostExt};
-use busbar_plugin_abi::need::need as needs;
-use busbar_plugin_abi::need::need::NeedErr;
-use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{endpoint_purpose, tag, Records, Reply, Writer};
-use busbar_plugin_abi::secure::SecureVec;
-use busbar_plugin_abi::Auth;
+use busbar_plugin_sdk::auth::{self, tag as auth_tag};
+use busbar_plugin_sdk::fail::{fact, failed, refused, Fail};
+use busbar_plugin_sdk::host::{level, Digest, Hash, Host, HostExt};
+use busbar_plugin_sdk::need::need as needs;
+use busbar_plugin_sdk::need::need::NeedErr;
+use busbar_plugin_sdk::need::{egress, ChainBytes, SecretHandle, TrustHandle};
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{endpoint_purpose, tag, Records, Reply, Writer};
+use busbar_plugin_sdk::secure::SecureVec;
+use busbar_plugin_sdk::Auth;
 
 use crate::login::{Answer, Done, Flow, GithubLogin, ReplyFields, Step, MAX_HOP_REPLY_BYTES};
 use crate::{
@@ -531,7 +531,7 @@ impl Auth for Github {
     }
 }
 
-busbar_plugin_abi::plugin!(Auth, Github, former_names: "github,busbar-auth-github-plugin");
+busbar_plugin_sdk::plugin!(Auth, Github, former_names: "github,busbar-auth-github-plugin");
 
 #[cfg(test)]
 mod tests;

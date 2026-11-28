@@ -13,14 +13,9 @@ crate-type = ["rlib", "cdylib"]   # cdylib: the dropped-in image exporting `busb
 
 [dependencies]
 # busbar-auth-github is a SAME-REPO sibling crate (the real logic lives there). The cdylib crate is the one
-# `export!` site, so it names busbar-plugin-abi too.
-busbar-plugin-abi = { workspace = true }
+# `export!` site, so it names busbar-plugin-sdk too.
+busbar-plugin-sdk = { workspace = true }
 busbar-auth-github = { path = "../auth-github" }
-
-[dev-dependencies]
-# The one busbar test dependency (IF §15 rule 1b): the conformance suites (`suites::auth`, `suites::migrate`),
-# FakeNeeds, and R131's scan (tests/abi_scan.rs).
-busbar-plugin-test = { workspace = true }
 
 [lints]
 workspace = true

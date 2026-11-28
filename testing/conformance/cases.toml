@@ -1,0 +1,81 @@
+# The plugin's conformance cases (format busbar.conformance.cases/1), run in CI by busbar-plugin-conformance against the
+# built image. They replace the busbar-plugin-test suites::auth / suites::migrate calls of the old
+# auth-github-plugin/tests/suite.rs, row for row. The login's hop logic stays in the logic crate's unit tests.
+format = "busbar.conformance.cases/1"
+kind = "auth"
+
+[image]
+former_names = ["github", "busbar-auth-github-plugin"]
+
+[[open]]
+name = "the login settings with a client secret reference open"
+settings = { client_id = "Iv1.client", client_secret = { env = "GITHUB_CLIENT_SECRET" } }
+expect = "ok"
+[open.needs]
+secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
+
+[[open]]
+name = "a GitHub Enterprise Server instance opens"
+settings = { client_id = "ent", api_base = "https://ghe.corp.example/api/v3", authorize_base = "https://ghe.corp.example", token_base = "https://ghe.corp.example", fetch_orgs = false, scopes = ["read:user"] }
+expect = "ok"
+
+# The operator's settings with the client secret as a reference (the suite binds it to a handle).
+[[auth]]
+name = "the login plugin passes the auth suite"
+settings = { client_id = "Iv1.client", client_secret = { env = "GITHUB_CLIENT_SECRET" } }
+[auth.needs]
+secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
+
+# GitHub Enterprise Server: all three bases, an org-less login.
+[[auth]]
+name = "a GHES instance passes the auth suite"
+settings = { client_id = "ent", api_base = "https://ghe.corp.example/api/v3", authorize_base = "https://ghe.corp.example", token_base = "https://ghe.corp.example", fetch_orgs = false, scopes = ["read:user"] }
+
+# The linked plugin accepts the settings written by 1.5.5 as canonical.
+[[migrate]]
+name = "the 1.5.5 settings are current and nothing is handed back"
+bag = { client_id = "Iv1.client", client_secret = { env = "GITHUB_CLIENT_SECRET" } }
+expect = { settled = {} }
+[migrate.needs]
+secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
+
+# Settings in no shape this plugin knows are refused R_CONFIG (open writes nothing).
+[[migrate]]
+name = "refused: empty object"
+bag = '{}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: empty client_id"
+bag = '{"client_id":""}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: unknown key"
+bag = '{"client_id":"c","unknown":1}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: a scope with a space"
+bag = '{"client_id":"c","scopes":["bad scope"]}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: scopes of read:user alone"
+bag = '{"client_id":"c","scopes":["read:user"]}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: a non-https api_base"
+bag = '{"client_id":"c","api_base":"ftp://api.github.com"}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: an array"
+bag = '[1]'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: null"
+bag = 'null'
+expect = { refused = "R_CONFIG" }
