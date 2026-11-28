@@ -25,6 +25,7 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use busbar_plugin_sdk::auth::{self, tag as auth_tag};
+use busbar_plugin_sdk::codec;
 use busbar_plugin_sdk::fail::{fact, failed, refused, Fail};
 use busbar_plugin_sdk::host::{level, Digest, Hash, Host, HostExt};
 use busbar_plugin_sdk::need::need as needs;
@@ -37,8 +38,8 @@ use busbar_plugin_sdk::Auth;
 
 use crate::login::{Answer, Done, Flow, GithubLogin, ReplyFields, Step, MAX_HOP_REPLY_BYTES};
 use crate::{
-    build_github_authorize_url, form_decode, orgs_endpoint, settings, token_endpoint,
-    user_endpoint, valid_bearer_token, HopSpec,
+    build_github_authorize_url, orgs_endpoint, settings, token_endpoint, user_endpoint,
+    valid_bearer_token, HopSpec,
 };
 
 /// The settings document's JSON Schema (it covers every shape `check` accepts; the secret and trust positions
@@ -213,14 +214,14 @@ fn callback_code(query: &str) -> (Option<SecureVec>, Option<SecureVec>) {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         let decoded;
         let name = if name.contains(['%', '+']) {
-            decoded = form_decode(name);
+            decoded = codec::percent_decode_lossy(name.as_bytes(), true);
             decoded.as_slice()
         } else {
             name.as_bytes()
         };
         match name {
             b"code" if code.is_none() => {
-                let decoded = form_decode(value);
+                let decoded = codec::percent_decode_lossy(value.as_bytes(), true);
                 // A code that is UTF-8 (every one GitHub issues) is kept as decoded, never copied again.
                 code = Some(if std::str::from_utf8(decoded.as_slice()).is_ok() {
                     decoded
@@ -228,7 +229,9 @@ fn callback_code(query: &str) -> (Option<SecureVec>, Option<SecureVec>) {
                     lossy(decoded.as_slice())
                 });
             }
-            b"error" if error.is_none() => error = Some(form_decode(value)),
+            b"error" if error.is_none() => {
+                error = Some(codec::percent_decode_lossy(value.as_bytes(), true))
+            }
             _ => {}
         }
     }

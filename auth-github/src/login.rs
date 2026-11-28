@@ -25,13 +25,15 @@
 use std::borrow::Cow;
 use std::time::UNIX_EPOCH;
 
+use busbar_plugin_sdk::codec;
+use busbar_plugin_sdk::http1;
 use busbar_plugin_sdk::secure::SecureVec;
 use serde::Deserialize;
 
 use crate::{
-    build_principal, build_token_exchange, form_decode, orgs_endpoint, parse_access_token,
-    parse_org_groups_into, parse_user, read_link, rest_get, user_endpoint, valid_bearer_token,
-    GhUser, GitHubConfig, HopSpec, IdentityDomain, Principal, ORGS_PATH, TOKEN_PATH, USER_PATH,
+    build_principal, build_token_exchange, orgs_endpoint, parse_access_token,
+    parse_org_groups_into, parse_user, rest_get, user_endpoint, valid_bearer_token, GhUser,
+    GitHubConfig, HopSpec, IdentityDomain, Principal, ORGS_PATH, TOKEN_PATH, USER_PATH,
 };
 
 /// The most `/user/orgs` pages read per login (requests ask for [`crate::ORGS_PER_PAGE`] entries a
@@ -311,7 +313,11 @@ impl GithubLogin {
                 };
                 let pages = pages + 1;
 
-                let next = match fields.link.as_deref().map(read_link) {
+                let next = match fields
+                    .link
+                    .as_deref()
+                    .map(|link| http1::link_with_rel(link, "next"))
+                {
                     None => None,
                     Some(Some(next)) => next,
                     Some(None) => {
@@ -593,7 +599,7 @@ fn github_error(body: &str) -> Option<SecureVec> {
     trimmed
         .split('&')
         .find_map(|p| p.strip_prefix("error="))
-        .map(form_decode)
+        .map(|value| codec::percent_decode_lossy(value.as_bytes(), true))
 }
 
 /// Invalid UTF-8 error bytes keep the prior unrecognised-code outcome without a String copy.

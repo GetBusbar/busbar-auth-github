@@ -4,8 +4,9 @@
 //! GitHub-login logic tests: the pure helpers (URLs, hop descriptions, body parsers), hermetic.
 
 use super::*;
+use busbar_plugin_sdk::http1;
 
-/// Percent-encode `s` for a URL query-component value: the oracle [`push_pct`] is pinned to.
+/// Percent-encode `s` for a URL query-component value: the oracle the authorize URL's encoding is pinned to.
 fn pct(s: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(s.len());
@@ -85,6 +86,11 @@ fn principal(user_body: &str, orgs_body: Option<&str>) -> Option<Principal> {
         user,
         groups,
     ))
+}
+
+/// The SDK's Link reader asked for `rel="next"` (the plugin's one use of it).
+fn read_link(link: &str) -> Option<Option<&str>> {
+    http1::link_with_rel(link, "next")
 }
 
 /// The `rel="next"` target of a `Link` field, an unreadable field read as none.

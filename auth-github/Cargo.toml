@@ -9,9 +9,8 @@ description = "The GitHub-OAuth login module for busbar. It mints the PKCE pair,
 license.workspace = true
 
 [dependencies]
-# The one busbar crate a plugin names is the plugin ABI (IF §15 rule 1a). Pinned by git rev to the busbar
-# commit in `.busbar-ref`.
-busbar-plugin-sdk = { workspace = true }
+# The one busbar crate a plugin names is the plugin SDK, pinned by git rev in the workspace root.
+busbar-plugin-sdk = { workspace = true, features = ["codec", "http1"] }
 base64 = { workspace = true }
 httpdate = { workspace = true }
 serde = { workspace = true }
@@ -19,8 +18,15 @@ sonic-rs = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
+# The host side (the cancelled-FETCH custody test drives the call stack) and the allocation watch.
+busbar-plugin-sdk = { workspace = true, features = ["host", "test-support"] }
+# Host-driven tests the conformance cases cannot express (login flows, cancelled FETCH, wipe scans); pending the owner ruling.
+busbar-plugin-test = { workspace = true }
 jsonschema = { workspace = true }
 serde_json = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tikv-jemallocator = { workspace = true }
 
 [lints]
 workspace = true
