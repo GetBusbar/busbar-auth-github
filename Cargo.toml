@@ -60,7 +60,7 @@ large_futures = "deny"
 
 [workspace.dependencies]
 foldhash = "0.2"
-busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "fecb58f3e9b4c3d737ec36fe06a0905164891e1e", version = "=1.6.0-rc.2", features = ["json"] }
+busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "3b3699f85a11f8f664353daadccee15195c3b2ba", version = "=1.6.0-rc.2", features = ["json"] }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
