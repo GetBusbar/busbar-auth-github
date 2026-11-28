@@ -23,9 +23,9 @@
 //! HTTP-date, or the seconds to `x-ratelimit-reset`) when it gave one.
 
 use std::borrow::Cow;
-use std::time::UNIX_EPOCH;
 
 use busbar_plugin_sdk::codec;
+use busbar_plugin_sdk::date;
 use busbar_plugin_sdk::http1;
 use busbar_plugin_sdk::secure::SecureVec;
 use serde::Deserialize;
@@ -462,16 +462,7 @@ pub(crate) fn retry_hint(fields: &ReplyFields, now: u64) -> Option<u64> {
 
 fn retry_after_header(fields: &ReplyFields, now: u64) -> Option<u64> {
     let after = fields.retry_after.as_deref()?;
-    secs(after).or_else(|| http_date_unix(after).map(|at| at.saturating_sub(now)))
-}
-
-/// An HTTP-date (RFC 9110 §5.6.7, all three formats) as Unix seconds.
-fn http_date_unix(text: &str) -> Option<u64> {
-    httpdate::parse_http_date(text)
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_secs())
+    secs(after).or_else(|| date::parse_http_date(after, now).map(|at| at.saturating_sub(now)))
 }
 
 /// Strict delta seconds; the full accepted u64 is preserved for the host to interpret.

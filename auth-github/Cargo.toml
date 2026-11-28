@@ -10,9 +10,8 @@ license.workspace = true
 
 [dependencies]
 # The one busbar crate a plugin names is the plugin SDK, pinned by git rev in the workspace root.
-busbar-plugin-sdk = { workspace = true, features = ["codec", "http1"] }
+busbar-plugin-sdk = { workspace = true, features = ["codec", "date", "http1"] }
 base64 = { workspace = true }
-httpdate = { workspace = true }
 serde = { workspace = true }
 sonic-rs = { workspace = true }
 url = { workspace = true }
