@@ -210,7 +210,7 @@ cargo test --workspace --locked
 
 `testing/conformance/cases.toml` holds the auth and `migrate` conformance cases, run in CI by `busbar-plugin-conformance`
 against the built image. `auth-github/src/login/tests.rs` tests the hop sequence without I/O,
-`auth-github/src/tests.rs` exercises the pure helpers, and `auth-github/src/credential_custody.rs` and `auth-github/src/plugin/tests.rs` drive the login flows and wipe scans on busbar-plugin-test (a dev-only dependency, pending the owner ruling).
+`auth-github/src/tests.rs` exercises the pure helpers. The login flows (PKCE, forged STATE, outages, cancelled FETCH wipe) are `[[login]]` cases in `testing/conformance/cases.toml`.
 
 ## License
 

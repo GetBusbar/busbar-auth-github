@@ -8,7 +8,7 @@
 #
 # One repo per plugin, every repo a twin: this workspace is exactly two crates, the logic (the rlib a
 # busbar build links) and the thin cdylib that packages it as a droppable `kind: auth` plugin
-# (crate `busbar-auth-github-plugin`). Its one busbar dependency is busbar-plugin-sdk; its one dev-only busbar dependency, busbar-plugin-test, serves the host-driven tests the conformance cases cannot express. Its conformance cases are testing/conformance/cases.toml. All Git dependencies on
+# (crate `busbar-auth-github-plugin`). Its only busbar dependency is busbar-plugin-sdk (no busbar dev-dependency). Its conformance cases are testing/conformance/cases.toml. All Git dependencies on
 # GetBusbar/busbar use the pin in `.busbar-ref`. No sibling-checkout path dependency ships in any manifest.
 #
 # THIRD-PARTY VERSIONS ARE THE FLEET'S, NOT THIS REPO'S. The table below is busbar's own root
@@ -60,9 +60,7 @@ large_futures = "deny"
 
 [workspace.dependencies]
 foldhash = "0.2"
-busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "9407440ff0ebce8233c64241cf0f4b31c4c52f67", version = "=1.6.0-rc.2", features = ["json"] }
-# Dev-only, for the host-driven tests the conformance cases cannot express (pending the owner ruling).
-busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar.git", rev = "9407440ff0ebce8233c64241cf0f4b31c4c52f67" }
+busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "a973195b2806d73cb841f052a949fa036f7315b9", version = "=1.6.0-rc.2", features = ["json"] }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
@@ -170,9 +168,3 @@ ulid = "1"
 # (serde buffering, YAML) and an authenticated Value hand-off, offered upstream (cloudwego/sonic-rs).
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
 # END RENDERED by `busbar-release plugin heal`
-# DTLS (core #288, DIMPL-PLUGIN-BUILDS): core patches dimpl in-tree (third_party/dimpl) by a path row, so the
-# dev-only busbar-plugin-test graph takes that crate from core's tree at the same commit.
-dimpl = { git = "https://github.com/GetBusbar/busbar", rev = "9407440ff0ebce8233c64241cf0f4b31c4c52f67" }
-# busbar-plugin-test's graph (busbar-crypto) names its backend by the github URL; resolve it to the pinned core tree.
-[patch."https://github.com/GetBusbar/busbar"]
-busbar-crypto-backend = { git = "https://github.com/GetBusbar/busbar.git", rev = "9407440ff0ebce8233c64241cf0f4b31c4c52f67", version = "=1.6.0" }

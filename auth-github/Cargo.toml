@@ -17,15 +17,8 @@ sonic-rs = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
-# The host side (the cancelled-FETCH custody test drives the call stack) and the allocation watch.
-busbar-plugin-sdk = { workspace = true, features = ["host", "test-support"] }
-# Host-driven tests the conformance cases cannot express (login flows, cancelled FETCH, wipe scans); pending the owner ruling.
-busbar-plugin-test = { workspace = true }
 jsonschema = { workspace = true }
 serde_json = { workspace = true }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-tikv-jemallocator = { workspace = true }
 
 [lints]
 workspace = true
