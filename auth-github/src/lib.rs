@@ -199,6 +199,20 @@ fn scopes<'a>(
         .map(|(_, s)| s)
 }
 
+/// The length of `s` once percent-encoded for a URL query value: RFC 3986 unreserved bytes stay literal,
+/// every other byte becomes three.
+fn pct_len(s: &str) -> usize {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                1
+            } else {
+                3
+            }
+        })
+        .sum()
+}
+
 /// Build the GitHub **authorization-code** authorize URL: `response_type=code`, `client_id`,
 /// `redirect_uri`, `scope` (the configured scopes, plus `extra_scopes`: the host's requested scopes),
 /// `state` (core's state key), and PKCE `code_challenge` (the plugin's S256 of its own verifier) +
@@ -223,7 +237,23 @@ pub(crate) fn build_github_authorize_url<'a>(
     const METHOD: &str = "&code_challenge_method=S256";
     let base = cfg.authorize_base.trim_end_matches('/');
     let scopes = scopes(cfg, extra_scopes.into_iter());
-    let mut url = String::with_capacity(base.len() + AUTHORIZE.len() + 256);
+    let len = base.len()
+        + AUTHORIZE.len()
+        + pct_len(&cfg.client_id)
+        + REDIRECT.len()
+        + pct_len(redirect_uri)
+        + SCOPE.len()
+        + scopes
+            .clone()
+            .map(|s| pct_len(s) + SPACE.len())
+            .sum::<usize>()
+            .saturating_sub(SPACE.len())
+        + STATE.len()
+        + pct_len(state)
+        + CHALLENGE.len()
+        + pct_len(code_challenge)
+        + METHOD.len();
+    let mut url = String::with_capacity(len);
     url.push_str(base);
     url.push_str(AUTHORIZE);
     codec::push_percent_encoded(&mut url, cfg.client_id.as_bytes(), b"");
