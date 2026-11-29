@@ -30,7 +30,7 @@ members = [
 # Cargo features that exist only for tests (a name starting `test`, or one forwarding to contract
 # test-support/abi-scan/test-seal or loader/facade features). This workspace declares none.
 [workspace.metadata.busbar]
-test-only-features = []
+test-only-features = ["golden"]
 
 [workspace.package]
 edition = "2021"

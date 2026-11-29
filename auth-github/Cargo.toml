@@ -8,6 +8,11 @@ rust-version.workspace = true
 description = "The GitHub-OAuth login module for busbar. It mints the PKCE pair, declares its FETCH endpoints through `check`, and returns provider-scoped numeric user and organization identities. Hosted login requires a host that supports the plugin's PKCE and STATE exchange."
 license.workspace = true
 
+[features]
+# Test-only (`[workspace.metadata.busbar] test-only-features`): the SDK host side the plugin crate's wire golden
+# recorder drives this image over. Never in a release build.
+golden = ["busbar-plugin-sdk/host"]
+
 [dependencies]
 # The one busbar crate a plugin names is the plugin SDK, pinned by git rev in the workspace root.
 busbar-plugin-sdk = { workspace = true, features = ["codec", "date", "http1"] }

@@ -19,3 +19,7 @@ busbar-auth-github = { path = "../auth-github" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# The wire golden recorder (tests/golden) drives this image through its real entries over the SDK host side.
+busbar-auth-github = { path = "../auth-github", features = ["golden"] }
