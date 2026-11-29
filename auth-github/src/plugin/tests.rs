@@ -34,7 +34,7 @@ fn the_state_layout_reads_back_only_its_own_verifier() {
     ] {
         let fail = state_verifier(bad).expect_err("refused");
         assert_eq!(fail.status(), Status::REFUSED);
-        assert_eq!(fail.code(), auth::SECURITY_CHECK);
+        assert_eq!(fail.code(), busbar_plugin_sdk::auth::SECURITY_CHECK);
     }
 }
 
