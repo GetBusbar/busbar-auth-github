@@ -16,7 +16,9 @@ use busbar_plugin_sdk::ffi::host::{ChainBufs, OpenAnswer, OutLease, Resumed, Sta
 use busbar_plugin_sdk::ffi::image::Admitted;
 use busbar_plugin_sdk::ffi::LinkedPlugin;
 use busbar_plugin_sdk::host::{alg, Host};
+use busbar_plugin_sdk::host_side::entry;
 use busbar_plugin_sdk::host_side::host_vt::{host, CryptoOut, HostCrypto, Req, StreamDigest};
+use busbar_plugin_sdk::host_side::watch::{ENTRY_DESCRIBE, ENTRY_OPEN, ENTRY_RESUME};
 use busbar_plugin_sdk::records::tag;
 use busbar_plugin_sdk::types::{Call, Status};
 
@@ -82,11 +84,30 @@ static HOST: Host = host::<Fixed>();
 /// The answer block every crossing writes into (16 MiB, the reply cap).
 const MAX_OUT: usize = 16 << 20;
 
-/// One crossing, recorded as a line. Returns its answer bytes.
-fn cross(log: &mut String, label: &str, f: impl FnOnce(&mut OutLease) -> Status) -> Vec<u8> {
-    let mut lease = OutLease::new(vec![0; MAX_OUT], MAX_OUT).expect("an out lease");
-    let status = f(&mut lease);
-    let bytes = lease.with_answer(<[u8]>::to_vec);
+/// The instance slot every crossing runs as. Core runs each entry under the SDK's entry guard
+/// (`entry::guard_fixed`, IF §10.7): the slot is the thread's entry owner for the call, so host `random` and
+/// `crypto` serve it (outside an entry they answer RNG) and their arena is reclaimed at the entry's exit.
+const SLOT: u32 = 1;
+
+/// A method's entry index (its slot), as core's guard records it.
+fn method(slot: usize) -> u8 {
+    u8::try_from(slot).expect("a method slot below 56")
+}
+
+/// One crossing, recorded as a line: `f` runs as entry
+/// `entry_index` of [`SLOT`] inside the entry guard. Returns its answer bytes.
+fn cross(
+    log: &mut String,
+    label: &str,
+    entry_index: u8,
+    f: impl FnOnce(&mut OutLease) -> Status,
+) -> Vec<u8> {
+    let mut block = vec![0; MAX_OUT];
+    let (status, bytes) = entry::guard_fixed(SLOT, entry_index, &mut block, |lease| {
+        let status = f(lease);
+        (status, lease.with_answer(<[u8]>::to_vec))
+    })
+    .expect("the entry guard ran");
     let _ = write!(log, "{label} {} ", status.0);
     for b in &recorded(label, &bytes) {
         let _ = write!(log, "{b:02x}");
@@ -137,10 +158,12 @@ pub fn auth(
 ) -> String {
     let mut log = String::new();
     let image = Admitted::linked(plugin).expect("a linked image");
-    cross(&mut log, "describe", |lease| image.describe(&HOST, lease));
+    cross(&mut log, "describe", ENTRY_DESCRIBE, |lease| {
+        image.describe(&HOST, lease)
+    });
     let open = |label: &str, flags, log: &mut String, answer: &mut dyn FnMut(&[u8]) -> Vec<u8>| {
         let (mut inst, mut chain) = (None, None);
-        let mut need = cross(log, label, |lease| {
+        let mut need = cross(log, label, ENTRY_OPEN, |lease| {
             match image.open::<aw::Marker>(&HOST, settings.to_vec(), flags, lease) {
                 OpenAnswer::Done(status, opened) => {
                     inst = opened;
@@ -156,16 +179,19 @@ pub fn auth(
             let Some(c) = chain.as_mut() else { break };
             let results = answer(&need);
             let mut done = false;
-            need = cross(log, &format!("{label}.{step}"), |lease| {
-                match c.resume(results, lease) {
+            need = cross(
+                log,
+                &format!("{label}.{step}"),
+                ENTRY_RESUME,
+                |lease| match c.resume(results, lease) {
                     Resumed::Need => Status::NEED,
                     Resumed::Done(status, opened) => {
                         done = true;
                         inst = opened;
                         status
                     }
-                }
-            });
+                },
+            );
             if done {
                 chain = None;
             }
@@ -181,7 +207,7 @@ pub fn auth(
         let mut bufs = ChainBufs::new();
         let at = bufs.push(request.clone());
         let mut chain = None;
-        let mut need = cross(&mut log, &format!("{label}.{n}"), |lease| {
+        let mut need = cross(&mut log, &format!("{label}.{n}"), method(slot), |lease| {
             let pack = |b: &ChainBufs, f: &mut dyn FnMut(&Call<'_>) -> Status| {
                 aw::pack::login(0, *step, b.get(at), |c| f(c))
             };
@@ -197,15 +223,18 @@ pub fn auth(
             let Some(c) = chain.as_mut() else { break };
             let results = answer(&need);
             let mut done = false;
-            need = cross(&mut log, &format!("{label}.{n}.{i}"), |lease| {
-                match c.resume(results, lease) {
+            need = cross(
+                &mut log,
+                &format!("{label}.{n}.{i}"),
+                ENTRY_RESUME,
+                |lease| match c.resume(results, lease) {
                     Resumed::Need => Status::NEED,
                     Resumed::Done(status, _) => {
                         done = true;
                         status
                     }
-                }
-            });
+                },
+            );
             if done {
                 chain = None;
             }
