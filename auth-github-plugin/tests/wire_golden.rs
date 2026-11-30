@@ -21,7 +21,7 @@ fn state() -> Vec<u8> {
     [&[1, 43][..], b64url_encode(&[0x5a; 32]).as_bytes()].concat()
 }
 
-fn begin(scope: Option<&str>, connect: bool, redirect: bool) -> AuthCall<'static> {
+fn begin(scope: Option<&str>, connect: bool, redirect: bool) -> AuthCall {
     let mut r = Reply::new();
     if redirect {
         r.put_text(atag::L_REDIRECT_URI, CALLBACK)
@@ -38,7 +38,7 @@ fn begin(scope: Option<&str>, connect: bool, redirect: bool) -> AuthCall<'static
     AuthCall::Login(aw::LOGIN_BEGIN, r.as_bytes().to_vec())
 }
 
-fn complete(query: Option<&str>, state: Option<&[u8]>) -> AuthCall<'static> {
+fn complete(query: Option<&str>, state: Option<&[u8]>) -> AuthCall {
     let mut r = Reply::new();
     r.put_text(atag::L_REDIRECT_URI, CALLBACK)
         .expect("a record");
@@ -194,22 +194,6 @@ fn the_wire_is_the_recorded_golden() {
         wire == std::hint::black_box(include_str!("wire_golden.txt")),
         "the wire moved; this image answers:\n<<<GOLDEN\n{wire}GOLDEN>>>"
     );
-}
-
-/// Unpadded base64url.
-fn b64url_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
-        for i in 0..=chunk.len() {
-            out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
-        }
-    }
-    out
 }
 
 /// Unpadded base64url.

@@ -8,8 +8,6 @@
 //! recorded. Host crypto is a deterministic stand-in (see `Fixed`): a transcript never depends on keys or
 //! randomness, and a test can build the digest a setting must hold by hand.
 
-#![allow(dead_code)]
-
 use std::fmt::Write as _;
 
 use busbar_plugin_sdk::auth as aw;
@@ -20,7 +18,7 @@ use busbar_plugin_sdk::ffi::LinkedPlugin;
 use busbar_plugin_sdk::host::{alg, Host};
 use busbar_plugin_sdk::host_side::host_vt::{host, CryptoOut, HostCrypto, Req, StreamDigest};
 use busbar_plugin_sdk::records::tag;
-use busbar_plugin_sdk::types::{Bytes, Call, Pair, Slice, Status, Str};
+use busbar_plugin_sdk::types::{Call, Status};
 
 /// Deterministic host crypto: a digest or MAC of N bytes is `key ‖ data` cut or zero-padded to N (SHA-256 of
 /// "tok" is `746f6b` then 29 zero bytes); a signature verifies when it equals the message; random bytes are 0x5a;
@@ -97,25 +95,9 @@ fn cross(log: &mut String, label: &str, f: impl FnOnce(&mut OutLease) -> Status)
     bytes
 }
 /// One crossing of an auth transcript.
-pub enum AuthCall<'a> {
-    /// The sync `verify` over an `AuthReq` view: method, path, authority, headers, body, issued, flags, now_s.
-    Verify {
-        method: &'a str,
-        path: &'a str,
-        authority: &'a str,
-        headers: &'a [(&'a str, &'a [u8])],
-        body: &'a [u8],
-        issued: &'a [u8],
-        flags: u32,
-        now_s: u64,
-    },
-    /// An async method over its request records, as core encodes them.
-    VerifyIo(Vec<u8>),
+pub enum AuthCall {
+    /// The async `login` at a step, over its request records, as core encodes them.
     Login(u32, Vec<u8>),
-    Outbound(Vec<u8>),
-    Frame(Vec<u8>),
-    Serve(Vec<u8>),
-    Refresh,
 }
 
 /// An auth image's transcript: describe; check, then open, with `settings`; then each of `calls`, answering each
@@ -123,7 +105,7 @@ pub enum AuthCall<'a> {
 pub fn auth(
     plugin: &'static LinkedPlugin,
     settings: &[u8],
-    calls: &[AuthCall<'_>],
+    calls: &[AuthCall],
     mut answer: impl FnMut(&[u8]) -> Vec<u8>,
 ) -> String {
     let mut log = String::new();
@@ -167,61 +149,14 @@ pub fn auth(
     let inst = open("open", 0, &mut log, &mut answer);
     let Some(inst) = inst else { return log };
     for (n, call) in calls.iter().enumerate() {
-        let (label, slot, request, step) = match call {
-            AuthCall::Verify {
-                method,
-                path,
-                authority,
-                headers,
-                body,
-                issued,
-                flags,
-                now_s,
-            } => {
-                let pairs: Vec<Pair<'_>> = headers
-                    .iter()
-                    .map(|(name, value)| Pair {
-                        name: Str::new(name),
-                        value: Bytes::new(value),
-                    })
-                    .collect();
-                let req = aw::AuthReq {
-                    flags: *flags,
-                    _r: 0,
-                    method: Str::new(method),
-                    path: Str::new(path),
-                    query: Str::new(""),
-                    authority: Str::new(authority),
-                    headers: Slice::new(&pairs),
-                    peer: Str::new("192.0.2.7"),
-                    tls_peer_cert: Bytes::new(b""),
-                    body: Bytes::new(body),
-                    issued: Bytes::new(issued),
-                    now_s: *now_s,
-                };
-                cross(&mut log, &format!("verify.{n}"), |lease| {
-                    aw::pack::verify(0, &req, |c| inst.call(aw::slot::verify, c, lease))
-                });
-                continue;
-            }
-            AuthCall::VerifyIo(r) => ("verify_io", aw::slot::verify_io, r.clone(), 0),
-            AuthCall::Login(step, r) => ("login", aw::slot::login, r.clone(), *step),
-            AuthCall::Outbound(r) => ("outbound", aw::slot::outbound, r.clone(), 0),
-            AuthCall::Frame(r) => ("frame", aw::slot::frame, r.clone(), 0),
-            AuthCall::Serve(r) => ("serve", aw::slot::serve, r.clone(), 0),
-            AuthCall::Refresh => ("refresh", aw::slot::refresh, Vec::new(), 0),
-        };
+        let AuthCall::Login(step, request) = call;
+        let (label, slot) = ("login", aw::slot::login);
         let mut bufs = ChainBufs::new();
-        let at = bufs.push(request);
+        let at = bufs.push(request.clone());
         let mut chain = None;
         let mut need = cross(&mut log, &format!("{label}.{n}"), |lease| {
-            let pack = |b: &ChainBufs, f: &mut dyn FnMut(&Call<'_>) -> Status| match call {
-                AuthCall::Login(..) => aw::pack::login(0, step, b.get(at), |c| f(c)),
-                AuthCall::Outbound(_) => aw::pack::outbound(0, b.get(at), |c| f(c)),
-                AuthCall::Frame(_) => aw::pack::frame(0, b.get(at), |c| f(c)),
-                AuthCall::Serve(_) => aw::pack::serve(0, b.get(at), |c| f(c)),
-                AuthCall::VerifyIo(_) => aw::pack::verify_io(0, b.get(at), |c| f(c)),
-                _ => aw::pack::refresh(0, |c| f(c)),
+            let pack = |b: &ChainBufs, f: &mut dyn FnMut(&Call<'_>) -> Status| {
+                aw::pack::login(0, *step, b.get(at), |c| f(c))
             };
             match inst.start(slot, bufs, pack, lease) {
                 Started::Done(status) => status,
