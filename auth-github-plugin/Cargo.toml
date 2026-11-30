@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "busbar-auth-github-plugin"
+version = "1.6.0"
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The GitHub-OAuth login cdylib for busbar. It exports the auth kind's REDIRECT login and uses FETCH for the token exchange and REST identity requests. Hosted login requires a host that supports the plugin's PKCE and STATE exchange."
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]   # cdylib: the dropped-in image exporting `busbar_plugin`; rlib: the tests link it
+
+[dependencies]
+# busbar-auth-github is a SAME-REPO sibling crate (the real logic lives there). The cdylib crate is the one
+# `export!` site, so it names busbar-plugin-sdk too.
+busbar-plugin-sdk = { workspace = true }
+busbar-auth-github = { path = "../auth-github" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# The wire golden recorder (tests/golden) drives this image through its real entries over the SDK host side.
+busbar-auth-github = { path = "../auth-github", features = ["golden"] }
