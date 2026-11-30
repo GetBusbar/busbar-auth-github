@@ -61,7 +61,7 @@ large_futures = "deny"
 
 [workspace.dependencies]
 foldhash = "0.2"
-busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "f47dae9ce1946aabd43beb2b93236774e30e41ac", version = "=1.6.0-rc.2", features = ["json"] }
+busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "3e48b10a21676a9bc40f09e44636494895af0568", version = "=1.6.0-rc.2", features = ["json"] }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
@@ -164,7 +164,7 @@ ulid = "1"
 
 # sonic-rs is the sdk json seam (feature `json`); a [patch] takes effect only at the workspace root, so the fork row is carried here.
 [patch.crates-io]
-# BEGIN RENDERED by `busbar-release plugin heal` from GetBusbar/busbar 7d311a5d7f851c7e803d102d69c2e4b26816c1ba Cargo.toml [patch.crates-io], the rows this Cargo.lock reaches; a hand edit inside is overwritten
+# BEGIN RENDERED by `busbar-release plugin heal` from GetBusbar/busbar 407f4613352ef2960984e4876fde31ce5a633e15 Cargo.toml [patch.crates-io], the rows this Cargo.lock reaches; a hand edit inside is overwritten
 # JSON (SERDE-NUMBERS r17 P0-P3): sonic-rs 0.5.11 plus exact numbers through foreign deserializers
 # (serde buffering, YAML) and an authenticated Value hand-off, offered upstream (cloudwego/sonic-rs).
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
