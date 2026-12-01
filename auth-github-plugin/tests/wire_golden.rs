@@ -3,7 +3,8 @@
 
 //! The plugin's wire, byte for byte: the golden transcript (`wire_golden.txt`) of every crossing core makes into this
 //! image (describe, check, open, every login step with its FETCH and SECRET NEEDs: BEGIN, COMPLETE, each refusal,
-//! decline and outage) was recorded from the image before its port to the typed interface, and the image must answer
+//! decline and outage) was recorded from CI job 284367 at d4becc4df66a519e6c8011a157efaf618cf55ce3, after the
+//! scope, secret-response and entry-guard fixture corrections. The image must answer
 //! exactly it. A changed byte fails here with the transcript. The recorder's host draws 0x5a for every random byte,
 //! so the PKCE verifier and the STATE are fixed.
 
@@ -100,7 +101,12 @@ fn the_wire_is_the_recorded_golden() {
             complete(Some("error=access_denied"), Some(&state)),
             complete(Some("error=access_denied&code=a"), Some(&state)),
         ],
-        script(vec![]),
+        // 1.5.5 core dispatches any callback carrying a code, even with an error beside it.
+        // Current adapter preserves that precedence; the token endpoint still judges the code.
+        script(vec![
+            secret("shh"),
+            fetch(400, r#"{"error":"invalid_grant"}"#, &[]),
+        ]),
     );
     // The full login: client secret, token, user, orgs.
     wire += &golden::auth(
@@ -179,7 +185,7 @@ fn the_wire_is_the_recorded_golden() {
         plugin,
         SECRET_CFG,
         &[complete(ok, Some(&state))],
-        script(vec![secret("\u{ff}"), fetch(200, TOKEN, &[])]),
+        script(vec![need_res(op::SECRET, 0, 0, &[0xff], &[])]),
     );
     for refused in [
         br#"{}"#.as_slice(),

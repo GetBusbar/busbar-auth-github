@@ -51,6 +51,8 @@ pub(crate) struct Github {
 }
 
 /// The logged line, in this module's voice.
+#[cold]
+#[inline(never)]
 fn say(h: &impl HostExt, level: u32, text: &str) {
     h.log(level, &format!("github login: {text}"));
 }
@@ -235,11 +237,18 @@ fn token_form(hop: &HopSpec, secret: Option<&[u8]>) -> Result<SecureVec, Fail> {
         .iter()
         .map(|(n, v)| (*n, v.as_slice()))
         .chain(secret.map(|secret| ("client_secret", secret)));
-    // Room for every byte escaped (`%XX`), so the form is written once and never moved while it grows.
+    // Count the same encoder fragments written below, so custody reserves only the encoded form.
     let room = fields
         .clone()
-        .map(|(name, value)| name.len() + 3 * value.len() + 2)
-        .sum::<usize>();
+        .map(|(name, value)| {
+            url::form_urlencoded::byte_serialize(name.as_bytes())
+                .chain(url::form_urlencoded::byte_serialize(value))
+                .map(str::len)
+                .sum::<usize>()
+                + 2 // equals sign and the separator (except for the first field)
+        })
+        .sum::<usize>()
+        .saturating_sub(1);
     let mut body = SecureVec::with_capacity(room).unwrap_or_default();
     for (name, value) in fields {
         if !body.is_empty() {

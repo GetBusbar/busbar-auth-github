@@ -500,6 +500,8 @@ fn loggable(code: &str) -> &str {
 /// * `/user`, `/user/orgs`: a 401 (the token is not accepted) is declined; a 403 that is GitHub's
 ///   rate limit is an outage carrying its retry hint; any other 403 on `/user/orgs` is an outage
 ///   that may indicate a missing scope; anything else is an outage.
+#[cold]
+#[inline(never)]
 fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str, now_s: u64) -> Step {
     let path = hop.path();
     let unavailable = status >= 500 || status == 429;
@@ -621,6 +623,8 @@ const OPERATOR_TOKEN_ERRORS: [&str; 3] = [
 /// with HTTP 200 and an `error`), OWNER-SIGNED 2026-10-30: only the user's own code is a declined
 /// sign-in; the operator's misconfiguration is an outage; any other code, and a reply with neither a bearer
 /// token nor an error (empty, HTML, not JSON, another `token_type`), is an outage.
+#[cold]
+#[inline(never)]
 fn token_refusal(status: u16, body: &str) -> Step {
     let Some(code) = github_error(body) else {
         return outage(
@@ -659,6 +663,8 @@ const OUTAGE_CALLBACK_ERRORS: [&str; 4] = [
 /// credential error is a declined sign-in): a code in [`OUTAGE_CALLBACK_ERRORS`] is an outage, as the
 /// same operator codes are at the token endpoint; any other code (`access_denied`, the user's refusal)
 /// is declined.
+#[cold]
+#[inline(never)]
 fn callback_error(code: &SecureVec) -> Step {
     let code = loggable(error_text(code));
     if OUTAGE_CALLBACK_ERRORS.contains(&code) {
@@ -674,6 +680,8 @@ fn callback_error(code: &SecureVec) -> Step {
 }
 
 /// The token endpoint refusing this client for a reason that is the operator's to fix: an outage.
+#[cold]
+#[inline(never)]
 fn operator_error(status: u16, code: &str) -> Step {
     outage(
         None,

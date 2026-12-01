@@ -208,3 +208,64 @@ expect = { redirect = { present = ["state"] } }
 [[login.steps]]
 complete = { callback_query = "code=callback-code&state=core-state-key", redirect_uri = "https://client.example/callback", nonce = "core-nonce" }
 expect = "cancelled"
+
+# OURS: GHES login coverage uses the existing shipped-image login runner.
+[[login]]
+name = "GHES without org lookup completes against the configured deployment"
+settings = { client_id = "ent", api_base = "https://ghe.corp.example/api/v3", authorize_base = "https://ghe.corp.example", token_base = "https://ghe.corp.example", fetch_orgs = false, scopes = ["read:user"] }
+pkce = true
+needs.fetch = [
+  { method = "POST", url = "https://ghe.corp.example/login/oauth/access_token", status = 200, body = '{"access_token":"synthetic_tok","token_type":"bearer"}' },
+  { method = "GET", url = "https://ghe.corp.example/api/v3/user", status = 200, body = '{"login":"octocat","id":583231,"name":"The Octocat"}' },
+]
+
+[[login.steps]]
+begin = { redirect_uri = "https://client.example/callback", state_key = "enterprise-state" }
+expect = { redirect = { prefix = "https://ghe.corp.example/login/oauth/authorize", query = [["client_id", "ent"], ["scope", "read:user"], ["state", "enterprise-state"]], absent = ["client_secret"] } }
+
+[[login.steps]]
+complete = { callback_query = "code=enterprise-code&state=enterprise-state", redirect_uri = "https://client.example/callback" }
+expect = { subject = "github-v2:aHR0cHM6Ly9naGUuY29ycC5leGFtcGxlL2FwaS92Mw:user:583231" }
+
+[login.observe]
+seen = [{ op = "fetch", dest = "https://ghe.corp.example/login/oauth/access_token" }, { op = "fetch", dest = "https://ghe.corp.example/api/v3/user" }]
+
+# OURS: callback denial and unsupported credential login must not contact the provider.
+[[login]]
+name = "denied callbacks and credential login send no FETCH"
+settings = { client_id = "client" }
+
+[[login.steps]]
+begin = { redirect_uri = "https://client.example/callback" }
+expect = { redirect = { present = ["state", "code_challenge"], absent = ["client_secret"] } }
+
+[[login.steps]]
+complete = { callback_query = "error=access_denied", redirect_uri = "https://client.example/callback" }
+expect = { refused = "BAD_CREDENTIAL" }
+
+[[login.steps]]
+credential = { username = "octocat", password = "synthetic-password" }
+expect = { refused = "R_UNSUPPORTED" }
+
+[login.observe]
+seen = []
+
+# OURS: 1.5.5 core selected its callback branch whenever code was present; the provider
+# must still judge that code. An error parameter cannot bypass the token endpoint's denial.
+[[login]]
+name = "a callback carrying both code and error still requires the token endpoint to accept the code"
+settings = { client_id = "client" }
+needs.fetch = [
+  { method = "POST", url = "https://github.com/login/oauth/access_token", status = 400, body = '{"error":"invalid_grant"}' },
+]
+
+[[login.steps]]
+begin = { redirect_uri = "https://client.example/callback" }
+expect = { redirect = { present = ["state", "code_challenge"] } }
+
+[[login.steps]]
+complete = { callback_query = "error=access_denied&code=invalid-code", redirect_uri = "https://client.example/callback" }
+expect = { refused = "BAD_CREDENTIAL" }
+
+[login.observe]
+seen = [{ op = "fetch", dest = "https://github.com/login/oauth/access_token" }]
