@@ -23,10 +23,8 @@ at the pin); change them there, not here.
 
 Internal CI tests against the commit in `.busbar-ref`. It runs formatting,
 strict Clippy, dependency checks and this repository's ordinary Rust tests. CI builds the
-plugin's cdylib and exposes its absolute path as `BUSBAR_PLUGIN_CDYLIB`. At the pinned SDK
-revision, the auth and migration suites exercise only the linked `PLUGIN` through
-`busbar-plugin-test`. Verifying admission of the built cdylib requires a test that loads it
-dynamically.
+plugin's cdylib and exposes its absolute path as `BUSBAR_PLUGIN_CDYLIB`. The auth and migration conformance cases (`testing/conformance/cases.toml`) run in CI through
+`busbar-plugin-conformance` against the built image.
 
 Keep product assertions in this repository. Retain negative cases that distinguish a refused input
 or failed operation from success. There is no shared kind script or generated host adapter.

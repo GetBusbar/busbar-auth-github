@@ -656,3 +656,11 @@ fn guarded_token_errors_preserve_the_previous_typed_and_form_shapes() {
         assert_eq!(error_text(&got), expected);
     }
 }
+
+/// A Retry-After HTTP-date before the epoch is a past instant, as every other past date is: retry now. The
+/// SDK's date reader (`busbar_plugin_sdk::date`) clamps it to 0.
+#[test]
+fn a_retry_after_date_before_the_epoch_is_a_past_instant() {
+    let fields = ReplyFields::kept([("retry-after", &b"Wed, 31 Dec 1969 23:59:59 GMT"[..])]);
+    assert_eq!(retry_hint(&fields, 100), Some(0));
+}

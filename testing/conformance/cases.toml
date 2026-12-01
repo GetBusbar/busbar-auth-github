@@ -1,0 +1,210 @@
+# The plugin's conformance cases (format busbar.conformance.cases/1), run in CI by busbar-plugin-conformance against the
+# built image. They replace the busbar-plugin-test suites::auth / suites::migrate calls of the old
+# auth-github-plugin/tests/suite.rs, row for row. The login's hop logic stays in the logic crate's unit tests.
+format = "busbar.conformance.cases/1"
+kind = "auth"
+
+[image]
+former_names = ["github", "busbar-auth-github-plugin"]
+
+# R131 (replaces tests/abi_scan.rs): no unsafe or raw back door in test-reachable files.
+[source]
+dir = "../.."
+
+[[open]]
+name = "the login settings with a client secret reference open"
+settings = { client_id = "Iv1.client", client_secret = { env = "GITHUB_CLIENT_SECRET" } }
+expect = "ok"
+[open.needs]
+secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
+
+[[open]]
+name = "a GitHub Enterprise Server instance opens"
+settings = { client_id = "ent", api_base = "https://ghe.corp.example/api/v3", authorize_base = "https://ghe.corp.example", token_base = "https://ghe.corp.example", fetch_orgs = false, scopes = ["read:user"] }
+expect = "ok"
+
+# The operator's settings with the client secret as a reference (the suite binds it to a handle).
+[[auth]]
+name = "the login plugin passes the auth suite"
+settings = { client_id = "Iv1.client", client_secret = { env = "GITHUB_CLIENT_SECRET" } }
+[auth.needs]
+secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
+
+# GitHub Enterprise Server: all three bases, an org-less login.
+[[auth]]
+name = "a GHES instance passes the auth suite"
+settings = { client_id = "ent", api_base = "https://ghe.corp.example/api/v3", authorize_base = "https://ghe.corp.example", token_base = "https://ghe.corp.example", fetch_orgs = false, scopes = ["read:user"] }
+
+# The linked plugin accepts the settings written by 1.5.5 as canonical.
+[[migrate]]
+name = "the 1.5.5 settings are current and nothing is handed back"
+bag = { client_id = "Iv1.client", client_secret = { env = "GITHUB_CLIENT_SECRET" } }
+expect = { settled = {} }
+[migrate.needs]
+secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
+
+# Settings in no shape this plugin knows are refused R_CONFIG (open writes nothing).
+[[migrate]]
+name = "refused: empty object"
+bag = '{}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: empty client_id"
+bag = '{"client_id":""}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: unknown key"
+bag = '{"client_id":"c","unknown":1}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: a scope with a space"
+bag = '{"client_id":"c","scopes":["bad scope"]}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: scopes of read:user alone"
+bag = '{"client_id":"c","scopes":["read:user"]}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: a non-https api_base"
+bag = '{"client_id":"c","api_base":"ftp://api.github.com"}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: an array"
+bag = '[1]'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: null"
+bag = 'null'
+expect = { refused = "R_CONFIG" }
+
+# ---- the login flows (replace the busbar-plugin-test Harness login tests of plugin/tests.rs) ---------------------------
+
+# BEGIN mints the plugin's own PKCE pair; the token exchange sends the verifier from STATE, and the challenge is S256 of
+# the verifier GitHub receives (pkce = true). Replaces begin_mints_its_own_pkce_pair_and_complete_sends_the_verifier_from_state
+# and the_sha256_oracle_matches_its_vectors (the runner holds its own S256 oracle).
+[[login]]
+name = "PKCE: the challenge is S256 of the verifier the token exchange sends"
+settings = { client_id = "client" }
+pkce = true
+needs.fetch = [
+  { method = "POST", url = "https://github.com/login/oauth/access_token", status = 200, body = '{"access_token":"synthetic_tok","token_type":"bearer"}' },
+  { method = "GET", url = "https://api.github.com/user", status = 200, body = '{"login":"octocat","id":583231,"name":"The Octocat"}' },
+  { method = "GET", url = "https://api.github.com/user/orgs?per_page=100", status = 200, body = '[{"login":"github","id":3}]' },
+]
+
+[[login.steps]]
+begin = { return_to = "/", redirect_uri = "https://client.example/callback", state_key = "core-state-key", nonce = "core-nonce" }
+expect = { redirect = { prefix = "https://github.com/login/oauth/authorize", query = [["code_challenge_method", "S256"], ["state", "core-state-key"]], present = ["code_challenge"] } }
+
+[[login.steps]]
+complete = { callback_query = "code=callback-code&state=core-state-key", redirect_uri = "https://client.example/callback", nonce = "core-nonce" }
+expect = { subject = "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:583231" }
+
+# A STATE that carries no verifier this plugin minted is REFUSED SECURITY_CHECK before any hop, whatever core's
+# verifier or the callback says. Replaces a_state_without_the_plugins_verifier_is_refused_security_check.
+[[login]]
+name = "a STATE without the plugin's verifier is refused SECURITY_CHECK before any hop"
+settings = { client_id = "client" }
+
+[[login.steps]]
+complete = { callback_query = "code=callback-code", redirect_uri = "https://client.example/callback", nonce = "core-nonce", state = { hex = "" } }
+expect = { refused = "SECURITY_CHECK" }
+
+[[login.steps]]
+complete = { callback_query = "error=access_denied", redirect_uri = "https://client.example/callback", nonce = "core-nonce", state = { hex = "" } }
+expect = { refused = "SECURITY_CHECK" }
+
+[[login.steps]]
+complete = { callback_query = "code=callback-code", redirect_uri = "https://client.example/callback", nonce = "core-nonce", state = { hex = "01" } }
+expect = { refused = "SECURITY_CHECK" }
+
+[[login.steps]]
+complete = { callback_query = "code=callback-code", redirect_uri = "https://client.example/callback", nonce = "core-nonce", state = { hex = "012b" } }
+expect = { refused = "SECURITY_CHECK" }
+
+[[login.steps]]
+complete = { callback_query = "code=callback-code", redirect_uri = "https://client.example/callback", nonce = "core-nonce", state = { hex = "022b64426a66744a655a344356502d6d4239324b3237756862554a55317031725f775731674657464f456a586b" } }
+expect = { refused = "SECURITY_CHECK" }
+
+[[login.steps]]
+complete = { callback_query = "code=callback-code", redirect_uri = "https://client.example/callback", nonce = "core-nonce", state = { hex = "012a64426a66744a655a344356502d6d4239324b3237756862554a55317031725f775731674657464f456a58" } }
+expect = { refused = "SECURITY_CHECK" }
+
+[[login.steps]]
+complete = { callback_query = "code=callback-code", redirect_uri = "https://client.example/callback", nonce = "core-nonce", state = { hex = "012b64426a66744a655a344356502d6d4239324b3237756862554a55317031725f775731674657464f456a586b41" } }
+expect = { refused = "SECURITY_CHECK" }
+
+[[login.steps]]
+complete = { callback_query = "code=callback-code", redirect_uri = "https://client.example/callback", nonce = "core-nonce", state = { hex = "012b64426a66744a655a2b4356502d6d4239324b3237756862554a55317031725f775731674657464f456a586b" } }
+expect = { refused = "SECURITY_CHECK" }
+
+[[login.steps]]
+complete = { callback_query = "code=callback-code", redirect_uri = "https://client.example/callback", nonce = "core-nonce", state = { hex = "012b64426a66744a655a344356502d6d4239324b3237756862554a55317031725f775731674657464f456a583d" } }
+expect = { refused = "SECURITY_CHECK" }
+
+[login.observe]
+seen = []
+
+# A configured client secret core cannot resolve fails the login before any FETCH.
+[[login]]
+name = "a missing configured secret fails the login before any FETCH"
+settings = { client_id = "client", client_secret = { env = "GITHUB_CLIENT_SECRET" } }
+
+[[login.steps]]
+begin = { return_to = "/", redirect_uri = "https://client.example/callback", state_key = "core-state-key", nonce = "core-nonce" }
+expect = { redirect = { present = ["state"] } }
+
+[[login.steps]]
+complete = { callback_query = "code=callback-code&state=core-state-key", redirect_uri = "https://client.example/callback", nonce = "core-nonce" }
+expect = { failed = "F_UNAVAILABLE" }
+
+[login.observe]
+seen = []
+
+# A login driven to its end: BEGIN carries core's requested scope after the configured ones; COMPLETE answers the subject
+# (and the grants and name claim); a hop the IdP cannot answer is FAILED F_UNAVAILABLE.
+[[login]]
+name = "a login answers the identity, and an outage is F_UNAVAILABLE"
+settings = { client_id = "client" }
+needs.fetch = [
+  { method = "POST", url = "https://github.com/login/oauth/access_token", status = 200, body = '{"access_token":"synthetic_tok","token_type":"bearer"}' },
+  { method = "GET", url = "https://api.github.com/user", status = 200, body = '{"login":"octocat","id":583231,"name":"The Octocat"}' },
+  { method = "GET", url = "https://api.github.com/user/orgs?per_page=100", status = 200, body = '[{"login":"github","id":3}]' },
+  { method = "POST", url = "https://github.com/login/oauth/access_token", status = 503, headers = [["retry-after", "30"]], body = "" },
+]
+
+[[login.steps]]
+begin = { return_to = "/", redirect_uri = "https://client.example/callback", state_key = "core-state-key", nonce = "core-nonce", scope = "repo read:org" }
+expect = { redirect = { query = [["scope", "read:org read:user repo"]], present = ["state"] } }
+
+[[login.steps]]
+complete = { callback_query = "code=callback-code&state=core-state-key", redirect_uri = "https://client.example/callback", nonce = "core-nonce" }
+expect = { subject = "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:583231" }
+
+[[login.steps]]
+complete = { callback_query = "code=callback-code&state=core-state-key", redirect_uri = "https://client.example/callback", nonce = "core-nonce" }
+expect = { failed = "F_UNAVAILABLE" }
+
+# Cancelling the token exchange at its parked FETCH wipes the callback, pending hop, form, SECRET and host mail.
+# Replaces cancelling_actual_github_token_fetch_wipes_callback_and_form_owners (Linux conformance leg).
+[[login]]
+name = "cancelling the token exchange wipes the callback and form owners"
+settings = { client_id = "client", client_secret = { env = "GITHUB_CLIENT_SECRET" } }
+needs.secrets = [{ pointer = "/client_secret", value = "{canary}" }]
+needs.park = { method = "POST", url = "https://github.com/login/oauth/access_token" }
+observe = { wipe = true }
+
+[[login.steps]]
+begin = { return_to = "/", redirect_uri = "https://client.example/callback", state_key = "core-state-key", nonce = "core-nonce" }
+expect = { redirect = { present = ["state"] } }
+
+[[login.steps]]
+complete = { callback_query = "code=callback-code&state=core-state-key", redirect_uri = "https://client.example/callback", nonce = "core-nonce" }
+expect = "cancelled"

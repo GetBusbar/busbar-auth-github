@@ -35,7 +35,8 @@ pub(crate) mod login;
 pub(crate) mod plugin;
 pub(crate) mod settings;
 
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_sdk::codec;
+use busbar_plugin_sdk::secure::SecureVec;
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::Deserialize;
 use sonic_rs::JsonValueTrait;
@@ -156,7 +157,7 @@ pub(crate) fn user_endpoint(cfg: &GitHubConfig) -> String {
 }
 /// The `/user/orgs` endpoint URL (`{api_base}/user/orgs?per_page=100`): its first page. GitHub
 /// paginates this list (30 entries a page by default; `per_page=100` is its most). The login follows
-/// each page's `Link: rel="next"` ([`read_link`]) on the API's origin, up to
+/// each page's `Link: rel="next"` ([`busbar_plugin_sdk::http1::link_with_rel`]) on the API's origin, up to
 /// [`login::MAX_ORG_PAGES`] pages, each subject to the reply byte cap and to [`ORGS_PER_PAGE`]
 /// entries; past that the org list is logged as truncated.
 pub(crate) fn orgs_endpoint(cfg: &GitHubConfig) -> String {
@@ -177,32 +178,6 @@ pub(crate) fn orgs_endpoint(cfg: &GitHubConfig) -> String {
 /// bounds the groups one login can assert at [`login::MAX_ORG_PAGES`] pages of this many.
 pub(crate) const ORGS_PER_PAGE: usize = 100;
 
-/// A byte RFC 3986 keeps literal in a query component (`unreserved`).
-fn unreserved(b: u8) -> bool {
-    matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~')
-}
-
-/// The length of `s` percent-encoded ([`push_pct`]).
-fn pct_len(s: &str) -> usize {
-    s.bytes().map(|b| if unreserved(b) { 1 } else { 3 }).sum()
-}
-
-/// Append `s` to `out`, percent-encoded for a URL QUERY-component value (RFC 3986 unreserved kept literal,
-/// everything else `%`-escaped). Used only for the authorize URL; the token-exchange form is encoded by
-/// `url::form_urlencoded`.
-fn push_pct(out: &mut String, s: &str) {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    for &b in s.as_bytes() {
-        if unreserved(b) {
-            out.push(char::from(b));
-        } else {
-            out.push('%');
-            out.push(char::from(HEX[usize::from(b >> 4)]));
-            out.push(char::from(HEX[usize::from(b & 0x0f)]));
-        }
-    }
-}
-
 /// Whether `s` is a valid RFC 6749 S3.3 scope-token: `1*( %x21 / %x23-5B / %x5D-7E )`.
 pub(crate) fn is_scope_token(s: &str) -> bool {
     !s.is_empty()
@@ -222,6 +197,20 @@ fn scopes<'a>(
         .enumerate()
         .filter(move |&(i, s)| is_scope_token(s) && !all.clone().take(i).any(|x| x == s))
         .map(|(_, s)| s)
+}
+
+/// The length of `s` once percent-encoded for a URL query value: RFC 3986 unreserved bytes stay literal,
+/// every other byte becomes three.
+fn pct_len(s: &str) -> usize {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                1
+            } else {
+                3
+            }
+        })
+        .sum()
 }
 
 /// Build the GitHub **authorization-code** authorize URL: `response_type=code`, `client_id`,
@@ -248,7 +237,6 @@ pub(crate) fn build_github_authorize_url<'a>(
     const METHOD: &str = "&code_challenge_method=S256";
     let base = cfg.authorize_base.trim_end_matches('/');
     let scopes = scopes(cfg, extra_scopes.into_iter());
-    // The one allocation, sized exactly: the scopes join with a percent-encoded space.
     let len = base.len()
         + AUTHORIZE.len()
         + pct_len(&cfg.client_id)
@@ -268,20 +256,20 @@ pub(crate) fn build_github_authorize_url<'a>(
     let mut url = String::with_capacity(len);
     url.push_str(base);
     url.push_str(AUTHORIZE);
-    push_pct(&mut url, &cfg.client_id);
+    codec::push_percent_encoded(&mut url, cfg.client_id.as_bytes(), b"");
     url.push_str(REDIRECT);
-    push_pct(&mut url, redirect_uri);
+    codec::push_percent_encoded(&mut url, redirect_uri.as_bytes(), b"");
     url.push_str(SCOPE);
     for (i, scope) in scopes.enumerate() {
         if i > 0 {
             url.push_str(SPACE);
         }
-        push_pct(&mut url, scope);
+        codec::push_percent_encoded(&mut url, scope.as_bytes(), b"");
     }
     url.push_str(STATE);
-    push_pct(&mut url, state);
+    codec::push_percent_encoded(&mut url, state.as_bytes(), b"");
     url.push_str(CHALLENGE);
-    push_pct(&mut url, code_challenge);
+    codec::push_percent_encoded(&mut url, code_challenge.as_bytes(), b"");
     url.push_str(METHOD);
     url
 }
@@ -329,105 +317,6 @@ pub(crate) fn rest_get(url: String) -> HopSpec {
         url,
         form: Vec::new(),
         headers: REST_HEADERS,
-    }
-}
-
-/// An RFC 7230 `tchar`: what a link-param name or bare value is made of.
-fn is_tchar(c: char) -> bool {
-    u8::try_from(c).is_ok_and(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-}
-
-/// The encoded contents of a quoted Link parameter and the rest after its closing quote.
-fn quoted_link_param(param: &str) -> Option<(&str, &str)> {
-    let mut chars = param.char_indices();
-    while let Some((at, c)) = chars.next() {
-        match c {
-            '"' => return Some((&param[..at], &param[at + 1..])),
-            '\\' => {
-                // An escaped character belongs to the value even when it is a quote or backslash.
-                chars.next()?;
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Read an RFC 8288 `Link` field for its `rel="next"` link (`<url>; rel="next", ...`):
-/// `Some(Some(target))` for the first unanchored link whose first `rel` names `next`, `Some(None)`
-/// for a readable field with no such link, and `None` if any part of the field is unreadable.
-/// A `rel` may list several relation types (`rel="next last"`). Its name and value are matched
-/// ASCII case-insensitively.
-/// Each link requires a `rel` parameter with at least one relation type. Only the first `rel`
-/// counts (RFC 8288 §3.3), and a quoted value is read as one quoted-string.
-/// Links with an `anchor` parameter are skipped (RFC 8288 §3.2).
-pub(crate) fn read_link(link: &str) -> Option<Option<&str>> {
-    const OWS: [char; 2] = [' ', '\t'];
-    let mut rest = link;
-    let mut next = None;
-    loop {
-        rest = rest.trim_start_matches([' ', '\t', ',']);
-        if rest.is_empty() {
-            return Some(next);
-        }
-        let after = rest.strip_prefix('<')?;
-        let close = after.find('>')?;
-        let target = &after[..close];
-        rest = &after[close + 1..];
-        let mut rel: Option<bool> = None;
-        let mut anchored = false;
-        loop {
-            rest = rest.trim_start_matches(OWS);
-            let Some(param) = rest.strip_prefix(';') else {
-                break;
-            };
-            rest = param.trim_start_matches(OWS);
-            let name_end = rest.find(|c: char| !is_tchar(c)).unwrap_or(rest.len());
-            let name = &rest[..name_end];
-            if name.is_empty() {
-                return None;
-            }
-            rest = rest[name_end..].trim_start_matches(OWS);
-            let mut value = "";
-            if let Some(v) = rest.strip_prefix('=') {
-                rest = v.trim_start_matches(OWS);
-                if let Some(quoted) = rest.strip_prefix('"') {
-                    (value, rest) = quoted_link_param(quoted)?;
-                } else {
-                    let end = rest.find(|c: char| !is_tchar(c)).unwrap_or(rest.len());
-                    if end == 0 {
-                        return None;
-                    }
-                    (value, rest) = rest.split_at(end);
-                }
-            }
-            if name.eq_ignore_ascii_case("anchor") {
-                anchored = true;
-            } else if rel.is_none() && name.eq_ignore_ascii_case("rel") {
-                let decoded;
-                let value = if value.contains('\\') {
-                    let mut chars = value.chars();
-                    decoded = std::iter::from_fn(|| match chars.next()? {
-                        '\\' => chars.next(),
-                        c => Some(c),
-                    })
-                    .collect::<String>();
-                    decoded.as_str()
-                } else {
-                    value
-                };
-                let mut relations = value.split_ascii_whitespace().peekable();
-                relations.peek()?;
-                rel = Some(relations.any(|r| r.eq_ignore_ascii_case("next")));
-            }
-        }
-        if !(rest.is_empty() || rest.starts_with(',')) {
-            return None;
-        }
-        let is_next = rel?;
-        if next.is_none() && !anchored && is_next {
-            next = Some(target.trim());
-        }
     }
 }
 
@@ -489,13 +378,15 @@ pub(crate) fn parse_access_token(body: &str) -> Option<SecureVec> {
     for pair in trimmed.split('&') {
         match pair.split_once('=') {
             Some(("access_token", val)) if token.is_none() => {
-                let val = form_decode(val);
+                let val = codec::percent_decode_lossy(val.as_bytes(), true);
                 if !val.as_slice().is_empty() {
                     token = Some(val);
                 }
             }
             Some(("token_type", val))
-                if !form_decode(val).as_slice().eq_ignore_ascii_case(b"bearer") =>
+                if !codec::percent_decode_lossy(val.as_bytes(), true)
+                    .as_slice()
+                    .eq_ignore_ascii_case(b"bearer") =>
             {
                 return None;
             }
@@ -517,43 +408,6 @@ fn valid_bearer_token(bytes: &[u8]) -> bool {
             .iter()
             .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/".contains(byte))
         && padding.iter().all(|&byte| byte == b'=')
-}
-
-/// Minimal `application/x-www-form-urlencoded` value decode (`+` → space, `%XX` → byte), into a
-/// buffer wiped on drop, sized once so no growth leaves a copy behind. Sufficient for a GitHub
-/// access token / scope value; not a general-purpose decoder.
-pub(crate) fn form_decode(s: &str) -> SecureVec {
-    let bytes = s.as_bytes();
-    let mut out = SecureVec::with_capacity(bytes.len()).expect("form decode allocation");
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ').expect("preallocated form decode");
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                let hi = (bytes[i + 1] as char).to_digit(16);
-                let lo = (bytes[i + 2] as char).to_digit(16);
-                match (hi, lo) {
-                    (Some(h), Some(l)) => {
-                        out.push((h * 16 + l) as u8)
-                            .expect("preallocated form decode");
-                        i += 3;
-                    }
-                    _ => {
-                        out.push(bytes[i]).expect("preallocated form decode");
-                        i += 1;
-                    }
-                }
-            }
-            b => {
-                out.push(b).expect("preallocated form decode");
-                i += 1;
-            }
-        }
-    }
-    out
 }
 
 /// The most bytes a GitHub login (a user's or an org's) may hold here; GitHub's own limit is 39 (an

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The kind impl: the GitHub login on the auth kind (`busbar_plugin_abi::Auth`, ABI 3), its `Open`, its
+//! The kind impl: the GitHub login on the auth kind (`busbar_plugin_sdk::Auth`, ABI 3), its `Open`, its
 //! `check` (every endpoint the config names, TRANSPORT-SECURITY-POLICY §5) and the one `plugin!` line.
 //!
 //! * `describe` declares the one method this plugin serves, `login`, the REDIRECT login kind
@@ -24,21 +24,21 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use busbar_plugin_abi::auth::{self, tag as auth_tag};
-use busbar_plugin_abi::fail::{fact, failed, refused, Fail};
-use busbar_plugin_abi::host::{level, Digest, Hash, Host, HostExt};
-use busbar_plugin_abi::need::need as needs;
-use busbar_plugin_abi::need::need::NeedErr;
-use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{endpoint_purpose, tag, Records, Reply, Writer};
-use busbar_plugin_abi::secure::SecureVec;
-use busbar_plugin_abi::Auth;
+use busbar_plugin_sdk::codec;
+use busbar_plugin_sdk::host::{level, Digest, Hash, HostExt};
+use busbar_plugin_sdk::secure::SecureVec;
+use busbar_plugin_sdk::typed::auth::{
+    Answer as Replied, Auth, Deny, Facts, Input, Later, Login, LoginIn, Methods, Step as LoginStep,
+};
+use busbar_plugin_sdk::typed::{
+    egress, endpoint_purpose, fact, failed, refused, Ctx, Describe, Endpoints, Fail, Fetch,
+    NeedErr, Plugin, SecretHandle, TrustHandle,
+};
 
 use crate::login::{Answer, Done, Flow, GithubLogin, ReplyFields, Step, MAX_HOP_REPLY_BYTES};
 use crate::{
-    build_github_authorize_url, form_decode, orgs_endpoint, settings, token_endpoint,
-    user_endpoint, valid_bearer_token, HopSpec,
+    build_github_authorize_url, orgs_endpoint, settings, token_endpoint, user_endpoint,
+    valid_bearer_token, HopSpec,
 };
 
 /// The settings document's JSON Schema (it covers every shape `check` accepts; the secret and trust positions
@@ -51,16 +51,18 @@ pub(crate) struct Github {
 }
 
 /// The logged line, in this module's voice.
-fn say(h: &Host, level: u32, text: &str) {
+fn say(h: &impl HostExt, level: u32, text: &str) {
     h.log(level, &format!("github login: {text}"));
 }
 
-impl Open for Github {
-    async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
-        let (cfg, domain) = config.with(settings::read)?;
+impl Plugin for Github {
+    const SCHEMA: &'static str = SETTINGS_SCHEMA;
+
+    fn open(cx: Ctx<'static>, config: &[u8]) -> Result<Self, Fail> {
+        let (cfg, domain) = settings::read(config)?;
         if cfg.client_secret.is_none() {
             say(
-                h,
+                cx.services(),
                 level::WARN,
                 "opened without a client_secret; token exchanges omit it (check the OAuth App and secret reference if sign-in fails)",
             );
@@ -70,7 +72,7 @@ impl Open for Github {
         })
     }
 
-    fn check(_h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+    fn check(_cx: Ctx<'static>, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
         let (cfg, _) = settings::read(config)?;
         // Every URL this config will FETCH, as the Need will state it. The authorize URL is a browser redirect,
         // never fetched. Later `/user/orgs` pages are on the API's origin (`next_on_origin`).
@@ -83,57 +85,14 @@ impl Open for Github {
     }
 
     fn describe(d: &mut Describe<'_>) {
-        d.methods(auth::M_LOGIN)
-            .facts(auth::FB_LOGIN_REDIRECT)
-            .schema(SETTINGS_SCHEMA)
-            .secret_path("/client_secret")
+        // INTERFACE-MOVE row 17: the operator-written hosts core dials for this instance (FETCH) and the browser
+        // login target (BROWSER_REDIRECT). Their dial classes never take private reach, so nothing widens.
+        d.secret_path("/client_secret")
             .trust_path("/ca_cert_pem")
-            // INTERFACE-MOVE row 17: the operator-written hosts core dials for this instance (FETCH) and the browser
-            // login target (BROWSER_REDIRECT). Their dial classes never take private reach, so nothing widens.
             .endpoint_path(endpoint_purpose::FETCH, "/api_base")
             .endpoint_path(endpoint_purpose::FETCH, "/token_base")
             .endpoint_path(endpoint_purpose::BROWSER_REDIRECT, "/authorize_base");
     }
-}
-
-/// What a login step reads from its input records, lent from the call's own bytes (nothing is copied).
-/// Records this plugin does not use (`L_RETURN_TO`, `L_NONCE`: GitHub has no ID token to bind one to) are
-/// skipped, as are `L_CODE_CHALLENGE` and `L_CODE_VERIFIER`. This plugin mints the PKCE pair at BEGIN and
-/// takes the verifier from STATE at COMPLETE.
-#[derive(Default)]
-struct Inputs<'a> {
-    redirect_uri: Option<&'a str>,
-    state_key: Option<&'a str>,
-    callback_query: Option<&'a str>,
-    /// `L_STATE`: the STATE this plugin answered at BEGIN, returned by the host.
-    state: Option<&'a [u8]>,
-    scope: Option<&'a str>,
-    connect: bool,
-}
-
-/// `input` read as login records.
-fn read_inputs(bytes: &[u8]) -> Result<Inputs<'_>, Fail> {
-    let mut inputs = Inputs::default();
-    for rec in Records::new(bytes) {
-        let rec = rec?;
-        let slot = match rec.tag {
-            auth_tag::L_REDIRECT_URI => &mut inputs.redirect_uri,
-            auth_tag::L_STATE_KEY => &mut inputs.state_key,
-            auth_tag::L_CALLBACK_QUERY => &mut inputs.callback_query,
-            auth_tag::L_SCOPE => &mut inputs.scope,
-            auth_tag::L_STATE => {
-                inputs.state = Some(rec.body);
-                continue;
-            }
-            auth_tag::L_CONNECT => {
-                inputs.connect = true;
-                continue;
-            }
-            _ => continue,
-        };
-        *slot = Some(rec.text()?);
-    }
-    Ok(inputs)
 }
 
 /// The STATE layout's version byte. The STATE this plugin answers at BEGIN and expects as `L_STATE` at
@@ -160,7 +119,7 @@ const STATE_LEN: usize = STATE_HEADER.len() + VERIFIER_LEN as usize;
 /// BEGIN's PKCE pair: the STATE carrying the verifier ([`STATE_V1`] layout, in wiping custody) and the S256
 /// `code_challenge` of that verifier. The draw and the digest are the host's; a DRBG or digest error is
 /// FAILED `F_UNAVAILABLE` (no login begins without its own verifier, and nothing stands in for one).
-fn mint_pkce(h: &Host) -> Result<(SecureVec, String), Fail> {
+fn mint_pkce(h: &impl HostExt) -> Result<(SecureVec, String), Fail> {
     let unavailable = || {
         Fail::failed_because(
             failed::F_UNAVAILABLE,
@@ -190,10 +149,8 @@ fn mint_pkce(h: &Host) -> Result<(SecureVec, String), Fail> {
 /// absent or in any other shape is no login this plugin began, and no other verifier stands in for it.
 fn state_verifier(state: Option<&[u8]>) -> Result<&str, Fail> {
     let refused = || {
-        Fail::refused_because(
-            auth::SECURITY_CHECK,
-            "complete: the login state carries no PKCE verifier this plugin minted",
-        )
+        Deny::SecurityCheck
+            .because("complete: the login state carries no PKCE verifier this plugin minted")
     };
     let Some([STATE_V1, VERIFIER_LEN, verifier @ ..]) = state else {
         return Err(refused());
@@ -213,14 +170,14 @@ fn callback_code(query: &str) -> (Option<SecureVec>, Option<SecureVec>) {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         let decoded;
         let name = if name.contains(['%', '+']) {
-            decoded = form_decode(name);
+            decoded = codec::percent_decode_lossy(name.as_bytes(), true);
             decoded.as_slice()
         } else {
             name.as_bytes()
         };
         match name {
             b"code" if code.is_none() => {
-                let decoded = form_decode(value);
+                let decoded = codec::percent_decode_lossy(value.as_bytes(), true);
                 // A code that is UTF-8 (every one GitHub issues) is kept as decoded, never copied again.
                 code = Some(if std::str::from_utf8(decoded.as_slice()).is_ok() {
                     decoded
@@ -228,7 +185,9 @@ fn callback_code(query: &str) -> (Option<SecureVec>, Option<SecureVec>) {
                     lossy(decoded.as_slice())
                 });
             }
-            b"error" if error.is_none() => error = Some(form_decode(value)),
+            b"error" if error.is_none() => {
+                error = Some(codec::percent_decode_lossy(value.as_bytes(), true))
+            }
             _ => {}
         }
     }
@@ -299,7 +258,7 @@ fn token_form(hop: &HopSpec, secret: Option<&[u8]>) -> Result<SecureVec, Fail> {
 
 /// A finished login as the answer core reads (IF §8.3 login outcomes): the identity reply, or the failed or
 /// declined refusal.
-fn ended(h: &Host, done: Done) -> Result<Reply, Fail> {
+fn ended<'w>(h: &impl HostExt, done: Done, out: Login<'w, Later>) -> Result<Replied<'w>, Fail> {
     match done {
         Done::Identity {
             principal,
@@ -312,13 +271,12 @@ fn ended(h: &Host, done: Done) -> Result<Reply, Fail> {
                     "the org list is truncated: org groups past the page limit are not granted",
                 );
             }
-            let mut reply = Reply::new();
-            reply.put_text(tag::ID_SUBJECT, &principal.id)?;
+            let mut id = out.allow(&principal.id)?;
             for group in principal.groups() {
-                reply.put_text(tag::ID_GROUP, group)?;
+                id.group(group)?;
             }
-            reply.put_pair(tag::ID_CLAIM, "name", principal.name.as_bytes())?;
-            Ok(reply)
+            id.claim("name", principal.name.as_bytes())?;
+            Ok(id.done())
         }
         Done::Decline(text) => Err(declined(h, &text)),
         Done::Outage {
@@ -337,9 +295,9 @@ fn ended(h: &Host, done: Done) -> Result<Reply, Fail> {
 }
 
 /// REFUSED `BAD_CREDENTIAL`: GitHub declined the sign-in, `why` logged at info.
-fn declined(h: &Host, why: &str) -> Fail {
+fn declined(h: &impl HostExt, why: &str) -> Fail {
     say(h, level::INFO, why);
-    Fail::refused_because(auth::BAD_CREDENTIAL, "GitHub declined the sign-in")
+    Deny::BadCredential.because("GitHub declined the sign-in")
 }
 
 /// FAILED `F_UNAVAILABLE`, with GitHub's Retry-After and status as the facts it stated (IF §8.3, round 21).
@@ -392,6 +350,7 @@ impl Github {
     /// Send one hop as a FETCH. Form and Authorization owners wipe on return, refusal or cancellation.
     async fn send(
         &self,
+        cx: Ctx<'static>,
         hop: &HopSpec,
         bearer: Option<&SecureVec>,
         secret: Option<&[u8]>,
@@ -418,7 +377,7 @@ impl Github {
             headers.push(("authorization", auth.as_slice()));
         }
         headers.extend(hop.headers.iter().map(|(n, v)| (*n, v.as_bytes())));
-        let request = needs::Fetch {
+        let request = Fetch {
             method: hop.method,
             url: &hop.url,
             headers: &headers,
@@ -428,7 +387,7 @@ impl Github {
             cert: None,
             egress: egress::DEFAULT,
         };
-        let fetched = needs::fetch(&request).await.map_err(fetch_failed)?;
+        let fetched = cx.need(&request).await.map_err(fetch_failed)?;
         Ok(Answer {
             status: fetched.status,
             fields: ReplyFields::kept(
@@ -443,11 +402,12 @@ impl Github {
 
     /// BEGIN: the GitHub authorize URL, core's state key echoed in it beside this plugin's own S256 PKCE
     /// challenge, and the STATE that keeps the challenge's verifier ([`STATE_V1`] layout).
-    fn begin(&self, h: &Host, inputs: &Inputs<'_>) -> Result<Reply, Fail> {
-        if inputs.connect {
+    fn begin(&self, h: &impl HostExt, input: &LoginIn<'_>) -> Result<(String, SecureVec), Fail> {
+        if input.connect().is_some() {
             return Err(Fail::unsupported());
         }
-        let (Some(redirect_uri), Some(state_key)) = (inputs.redirect_uri, inputs.state_key) else {
+        let (Some(redirect_uri), Some(state_key)) = (input.redirect_uri(), input.state_key())
+        else {
             return Err(Fail::refused_because(
                 refused::R_INVALID,
                 "begin: redirect_uri and state key are required",
@@ -459,49 +419,52 @@ impl Github {
             redirect_uri,
             state_key,
             &challenge,
-            inputs.scope.unwrap_or("").split(' '),
+            input.scope().unwrap_or("").split(' '),
         );
-        let mut reply = Reply::new();
-        reply.put_text(auth_tag::REDIRECT, &url)?;
-        reply.put(auth_tag::STATE, state.as_slice())?;
-        Ok(reply)
+        Ok((url, state))
     }
 
     /// COMPLETE, before any hop: the STATE's verifier and the callback read into the flow that exchanges its
     /// code. The STATE is judged first: one this plugin did not answer is REFUSED `SECURITY_CHECK`, whatever
     /// the callback says. A provider `error` with no `code` beside it ends the flow at its first step.
-    fn callback(&self, inputs: &Inputs<'_>) -> Result<Flow, Fail> {
-        if inputs.connect {
+    fn callback(&self, input: &LoginIn<'_>) -> Result<Flow, Fail> {
+        if input.connect().is_some() {
             return Err(Fail::unsupported());
         }
-        let verifier = state_verifier(inputs.state)?;
-        let (code, provider_error) = inputs.callback_query.map_or((None, None), callback_code);
+        let verifier = state_verifier(input.state())?;
+        let (code, provider_error) = input.callback_query().map_or((None, None), callback_code);
         let provider_error = provider_error.filter(|_| code.is_none());
         Ok(self
             .login
-            .start(code, inputs.redirect_uri, Some(verifier), provider_error))
+            .start(code, input.redirect_uri(), Some(verifier), provider_error))
     }
 
     /// COMPLETE: the callback's code to an identity.
-    async fn complete(&self, h: &'static Host, mut flow: Flow) -> Result<Reply, Fail> {
+    async fn complete<'w>(
+        &self,
+        cx: Ctx<'static>,
+        mut flow: Flow,
+        out: Login<'w, Later>,
+    ) -> Result<Replied<'w>, Fail> {
+        let h = cx.services();
         let login = &self.login;
         let mut answer = None;
         loop {
             match login.advance(&mut flow, answer.take(), h.now_s()) {
-                Step::Done(done) => return ended(h, done),
+                Step::Done(done) => return ended(h, done, out),
                 Step::Send(hop) => {
                     // The client secret is asked of custody for the one hop that carries it (the token
                     // exchange, the hop with a form) and is wiped when that hop returns.
                     let secret = match login.cfg.client_secret {
                         Some(handle) if !hop.form.is_empty() => Some(
-                            needs::secret(SecretHandle(handle.n))
+                            cx.need(SecretHandle(handle.n))
                                 .await
                                 .map_err(secret_failed)?,
                         ),
                         _ => None,
                     };
                     let sent = self
-                        .send(&hop, login.bearer(&flow), secret.as_deref())
+                        .send(cx, &hop, login.bearer(&flow), secret.as_deref())
                         .await;
                     match sent {
                         Ok(a) => answer = Some(a),
@@ -517,21 +480,33 @@ impl Github {
 }
 
 impl Auth for Github {
-    async fn login(&self, h: &'static Host, step: u32, input: ChainBytes) -> Result<Reply, Fail> {
+    const METHODS: Methods = Methods::LOGIN;
+    const FACTS: Facts = Facts::LOGIN_REDIRECT;
+
+    async fn login<'w>(
+        &self,
+        cx: Ctx<'static>,
+        step: LoginStep,
+        input: Input<LoginIn<'_>>,
+        out: Login<'w, Later>,
+    ) -> Result<Replied<'w>, Fail> {
         // The input is read where it is lent: a BEGIN answers inside the loan, a COMPLETE leaves it with
         // the flow (the token exchange's own guarded form), so no record is copied to be read.
         match step {
-            auth::LOGIN_BEGIN => input.with(|bytes| self.begin(h, &read_inputs(bytes)?)),
-            auth::LOGIN_COMPLETE => {
-                let flow = input.with(|bytes| self.callback(&read_inputs(bytes)?))?;
-                self.complete(h, flow).await
+            LoginStep::Begin => {
+                let (url, state) = input.read(|i| self.begin(cx.services(), &i))?;
+                out.redirect(&url, state.as_slice())
             }
-            _ => input.with(|bytes| read_inputs(bytes).and(Err(Fail::unsupported()))),
+            LoginStep::Complete => {
+                let flow = input.read(|i| self.callback(&i))?;
+                self.complete(cx, flow, out).await
+            }
+            LoginStep::Credential | LoginStep::Other(_) => Err(Fail::unsupported()),
         }
     }
 }
 
-busbar_plugin_abi::plugin!(Auth, Github, former_names: "github,busbar-auth-github-plugin");
+busbar_plugin_sdk::typed_plugin!(Auth, Github, former_names: "github,busbar-auth-github-plugin");
 
 #[cfg(test)]
 mod tests;

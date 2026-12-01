@@ -165,7 +165,7 @@ cargo test
 ```
 
 The `busbar-auth-github` crate (`auth-github/`) is the reusable logic (statically linkable);
-`busbar-auth-github-plugin` (`auth-github-plugin/`) is the thin `cdylib` that exports the plugin's one symbol via `busbar_plugin_abi::export!`
+`busbar-auth-github-plugin` (`auth-github-plugin/`) is the thin `cdylib` that exports the plugin's one symbol via `busbar_plugin_sdk::export!`
 (exporting `busbar_auth_github::PLUGIN`).
 
 ### ABI notes / caveats
@@ -208,10 +208,9 @@ The `busbar-auth-github` crate (`auth-github/`) is the reusable logic (staticall
 cargo test --workspace --locked
 ```
 
-`auth-github-plugin/tests/suite.rs` runs the SDK auth and `migrate` suites (`busbar-plugin-test`)
-against the linked `PLUGIN`. `auth-github/src/login/tests.rs` tests the hop sequence without I/O,
-`auth-github/src/tests.rs` exercises the pure helpers, and `auth-github-plugin/tests/abi_scan.rs`
-enforces R131's `unsafe` restriction.
+`testing/conformance/cases.toml` holds the auth and `migrate` conformance cases, run in CI by `busbar-plugin-conformance`
+against the built image. `auth-github/src/login/tests.rs` tests the hop sequence without I/O,
+`auth-github/src/tests.rs` exercises the pure helpers. The login flows (PKCE, forged STATE, outages, cancelled FETCH wipe) are `[[login]]` cases in `testing/conformance/cases.toml`.
 
 ## License
 

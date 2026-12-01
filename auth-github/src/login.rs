@@ -23,15 +23,17 @@
 //! HTTP-date, or the seconds to `x-ratelimit-reset`) when it gave one.
 
 use std::borrow::Cow;
-use std::time::UNIX_EPOCH;
 
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_sdk::codec;
+use busbar_plugin_sdk::date;
+use busbar_plugin_sdk::http1;
+use busbar_plugin_sdk::secure::SecureVec;
 use serde::Deserialize;
 
 use crate::{
-    build_principal, build_token_exchange, form_decode, orgs_endpoint, parse_access_token,
-    parse_org_groups_into, parse_user, read_link, rest_get, user_endpoint, valid_bearer_token,
-    GhUser, GitHubConfig, HopSpec, IdentityDomain, Principal, ORGS_PATH, TOKEN_PATH, USER_PATH,
+    build_principal, build_token_exchange, orgs_endpoint, parse_access_token,
+    parse_org_groups_into, parse_user, rest_get, user_endpoint, valid_bearer_token, GhUser,
+    GitHubConfig, HopSpec, IdentityDomain, Principal, ORGS_PATH, TOKEN_PATH, USER_PATH,
 };
 
 /// The most `/user/orgs` pages read per login (requests ask for [`crate::ORGS_PER_PAGE`] entries a
@@ -311,7 +313,11 @@ impl GithubLogin {
                 };
                 let pages = pages + 1;
 
-                let next = match fields.link.as_deref().map(read_link) {
+                let next = match fields
+                    .link
+                    .as_deref()
+                    .map(|link| http1::link_with_rel(link, "next"))
+                {
                     None => None,
                     Some(Some(next)) => next,
                     Some(None) => {
@@ -456,16 +462,7 @@ pub(crate) fn retry_hint(fields: &ReplyFields, now: u64) -> Option<u64> {
 
 fn retry_after_header(fields: &ReplyFields, now: u64) -> Option<u64> {
     let after = fields.retry_after.as_deref()?;
-    secs(after).or_else(|| http_date_unix(after).map(|at| at.saturating_sub(now)))
-}
-
-/// An HTTP-date (RFC 9110 §5.6.7, all three formats) as Unix seconds.
-fn http_date_unix(text: &str) -> Option<u64> {
-    httpdate::parse_http_date(text)
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_secs())
+    secs(after).or_else(|| date::parse_http_date(after, now).map(|at| at.saturating_sub(now)))
 }
 
 /// Strict delta seconds; the full accepted u64 is preserved for the host to interpret.
@@ -593,7 +590,7 @@ fn github_error(body: &str) -> Option<SecureVec> {
     trimmed
         .split('&')
         .find_map(|p| p.strip_prefix("error="))
-        .map(form_decode)
+        .map(|value| codec::percent_decode_lossy(value.as_bytes(), true))
 }
 
 /// Invalid UTF-8 error bytes keep the prior unrecognised-code outcome without a String copy.
