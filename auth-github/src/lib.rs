@@ -676,10 +676,12 @@ pub(crate) fn build_principal(
     user: GhUser,
     org_ids: Vec<u64>,
 ) -> Principal {
+    let mut org_groups = Vec::with_capacity(org_ids.len());
+    org_groups.extend(org_ids.into_iter().map(|id| domain.org(id)));
     Principal {
         id: domain.user(user.id),
         name: user.name.unwrap_or(user.login),
-        org_groups: org_ids.into_iter().map(|id| domain.org(id)).collect(),
+        org_groups,
     }
 }
 

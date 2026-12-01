@@ -100,7 +100,12 @@ fn the_wire_is_the_recorded_golden() {
             complete(Some("error=access_denied"), Some(&state)),
             complete(Some("error=access_denied&code=a"), Some(&state)),
         ],
-        script(vec![]),
+        // 1.5.5 core dispatches any callback carrying a code, even with an error beside it.
+        // Current adapter preserves that precedence; the token endpoint still judges the code.
+        script(vec![
+            secret("shh"),
+            fetch(400, r#"{"error":"invalid_grant"}"#, &[]),
+        ]),
     );
     // The full login: client secret, token, user, orgs.
     wire += &golden::auth(
@@ -179,7 +184,7 @@ fn the_wire_is_the_recorded_golden() {
         plugin,
         SECRET_CFG,
         &[complete(ok, Some(&state))],
-        script(vec![secret("\u{ff}"), fetch(200, TOKEN, &[])]),
+        script(vec![need_res(op::SECRET, 0, 0, &[0xff], &[])]),
     );
     for refused in [
         br#"{}"#.as_slice(),
