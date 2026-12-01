@@ -68,8 +68,9 @@ fn script(answers: Vec<Vec<u8>>) -> impl FnMut(&[u8]) -> Vec<u8> {
     move |_| answers.next().unwrap_or_default()
 }
 
+// The provider's access token is an opaque placeholder, not a credential shape (the plugin forwards it verbatim).
 const TOKEN: &str =
-    r#"{"access_token":"gho_abcdef123456","token_type":"bearer","scope":"read:org"}"#;
+    r#"{"access_token":"test-access-0001","token_type":"bearer","scope":"read:org"}"#;
 const USER: &str = r#"{"id":42,"login":"octocat","name":"The Octocat"}"#;
 const ORGS: &str = r#"[{"id":7,"login":"acme"},{"id":9,"login":"beta"}]"#;
 
