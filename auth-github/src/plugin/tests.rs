@@ -147,3 +147,16 @@ fn hop_fields_are_held_in_the_shared_secure_owner() {
         shared_secure_owner(value);
     }
 }
+
+#[test]
+fn token_form_reserves_only_the_encoded_credentials() {
+    for value in ["plain", "a +%&=\r\n", "雪☃", ""] {
+        let hop = hop(value, value);
+        let body = token_form(&hop, Some(value.as_bytes())).expect("form");
+        assert_eq!(
+            body.capacity(),
+            body.len(),
+            "credential custody must not zero unused worst-case escape capacity"
+        );
+    }
+}
