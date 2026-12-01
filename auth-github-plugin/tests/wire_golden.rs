@@ -76,7 +76,7 @@ const ORGS: &str = r#"[{"id":7,"login":"acme"},{"id":9,"login":"beta"}]"#;
 fn the_wire_is_the_recorded_golden() {
     let plugin = &busbar_auth_github::PLUGIN;
     const SECRET_CFG: &[u8] =
-        br#"{"client_id":"cid","client_secret":{"$secret":1},"scopes":["read:user"]}"#;
+        br#"{"client_id":"cid","client_secret":{"$secret":1},"scopes":["read:user","read:org"]}"#;
     const BARE: &[u8] = br#"{"client_id":"cid"}"#;
     const NO_ORGS: &[u8] =
         br#"{"client_id":"cid","fetch_orgs":false,"client_secret":{"$secret":1}}"#;
