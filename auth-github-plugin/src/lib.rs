@@ -11,10 +11,12 @@
 //! Hosted sign-in requires a compatible host that serves native login, protects the plugin's
 //! verifier-bearing STATE server-side, and returns it for the matching callback.
 //!
-//! This crate cannot `forbid(unsafe_code)`: `export!`'s one `#[unsafe(no_mangle)]` attribute is the only
-//! `unsafe` token a plugin crate carries. The logic crate holds no `unsafe` and exports nothing, so a build that
+//! This crate forbids `unsafe_code`; `export!` compiles under it (rustc reports no `unsafe_code` inside another crate's macro
+//! expansion). The logic crate holds no `unsafe` and exports nothing, so a build that
 //! links it carries no symbol.
 
 #![deny(missing_docs)]
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 busbar_plugin_sdk::export!(busbar_auth_github::PLUGIN);
