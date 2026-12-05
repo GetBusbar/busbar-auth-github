@@ -692,3 +692,6 @@ fn operator_error(status: u16, code: &str) -> Step {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod rc1_promises;
