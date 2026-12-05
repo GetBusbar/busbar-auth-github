@@ -24,7 +24,7 @@ at the pin); change them there, not here.
 Internal CI tests against the commit in `.busbar-ref`. It runs formatting,
 strict Clippy, dependency checks and this repository's ordinary Rust tests. CI builds the
 plugin's cdylib and exposes its absolute path as `BUSBAR_PLUGIN_CDYLIB`. The auth and migration conformance cases (`testing/conformance/cases.toml`) run in CI through
-`busbar-plugin-conformance` against the built image.
+`busbar-plugin-conformance` (the busbar-release runner, crate `crates/busbar-release-plugin-conformance`) against the built image.
 
 Keep product assertions in this repository. Retain negative cases that distinguish a refused input
 or failed operation from success. There is no shared kind script or generated host adapter.

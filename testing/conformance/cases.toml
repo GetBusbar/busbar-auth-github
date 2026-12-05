@@ -1,4 +1,4 @@
-# The plugin's conformance cases (format busbar.conformance.cases/1), run in CI by busbar-plugin-conformance against the
+# The plugin's conformance cases (format busbar.conformance.cases/1), run in CI by busbar-plugin-conformance (the busbar-release runner, crate crates/busbar-release-plugin-conformance) against the
 # built image. They replace the busbar-plugin-test suites::auth / suites::migrate calls of the old
 # auth-github-plugin/tests/suite.rs, row for row. The login's hop logic stays in the logic crate's unit tests.
 format = "busbar.conformance.cases/1"
