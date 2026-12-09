@@ -208,7 +208,7 @@ The `busbar-auth-github` crate (`auth-github/`) is the reusable logic (staticall
 cargo test --workspace --locked
 ```
 
-`testing/conformance/cases.toml` holds the auth and `migrate` conformance cases, run in CI by `busbar-plugin-conformance`
+`testing/conformance/cases.toml` holds the auth and `migrate` conformance cases, run in CI by `busbar-plugin-conformance` (the busbar-release runner, crate `crates/busbar-release-plugin-conformance`)
 against the built image. `auth-github/src/login/tests.rs` tests the hop sequence without I/O,
 `auth-github/src/tests.rs` exercises the pure helpers. The login flows (PKCE, forged STATE, outages, cancelled FETCH wipe) are `[[login]]` cases in `testing/conformance/cases.toml`.
 
