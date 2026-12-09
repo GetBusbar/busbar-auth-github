@@ -10,7 +10,7 @@ mod golden;
 
 use busbar_plugin_sdk::auth::{self as aw, tag as atag};
 use busbar_plugin_sdk::need::op;
-use busbar_plugin_sdk::records::Reply;
+use busbar_plugin_sdk::records::{Reply, Writer};
 use golden::{need_res, AuthCall};
 
 const CALLBACK: &str = "https://app.example/auth/callback";
