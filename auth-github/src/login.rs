@@ -589,10 +589,26 @@ fn github_error(body: &str) -> Option<SecureVec> {
     if trimmed.starts_with('[') {
         return None;
     }
-    trimmed
-        .split('&')
-        .find_map(|p| p.strip_prefix("error=").filter(|v| !v.is_empty()))
-        .map(|value| codec::percent_decode_lossy(value.as_bytes(), true))
+    for pair in trimmed.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if value.is_empty() {
+            continue;
+        }
+        let decoded;
+        let name = if name.contains(['%', '+']) {
+            decoded = codec::percent_decode_lossy(name.as_bytes(), true);
+            decoded.as_slice()
+        } else {
+            name.as_bytes()
+        };
+        if name == b"error" {
+            return Some(codec::percent_decode_lossy(value.as_bytes(), true));
+        }
+    }
+    None
 }
 
 /// Invalid UTF-8 error bytes keep the prior unrecognised-code outcome without a String copy.
