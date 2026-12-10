@@ -32,7 +32,10 @@
       "type": "string",
       "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://",
       "default": "https://api.github.com",
-      "description": "REST API base; for GitHub Enterprise Server https://<host>/api/v3. Also defines the immutable identity namespace, including its GHES path. Credentials, query, fragment and whitespace are refused."
+      "description": "REST API base; for GitHub Enterprise Server https://<host>/api/v3. Also defines the immutable identity namespace, including its GHES path. Credentials, query, fragment and whitespace are refused.",
+      "not": {
+        "pattern": "[?#\\s]"
+      }
     },
     "authorize_base": {
       "type": "string",

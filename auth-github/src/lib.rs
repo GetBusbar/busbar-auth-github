@@ -26,7 +26,7 @@
 //! retry delay as a fact on a FAILED answer for the host to interpret.
 //!
 //! [`login`] is the sans-IO step machine, [`settings`] the config reader, [`plugin`] the kind impl and the
-//! `plugin!` line.
+//! `typed_plugin!` line.
 
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
