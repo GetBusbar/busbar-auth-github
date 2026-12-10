@@ -173,3 +173,16 @@ fn decoder_line_names_only_fields_reported_by_the_decoder() {
         assert_eq!(decoder_line(&wrong_type), decoder_line(&ordinary));
     }
 }
+
+#[test]
+fn schema_and_reader_reject_api_base_with_query_fragment_or_whitespace() {
+    for base in [
+        "https://api.github.com?v=1",
+        "https://api.github.com#frag",
+        "https://api.github.com /v3",
+        "https://api.github.com/\t",
+        "https://api.github.com/\n",
+    ] {
+        check(&json!({"client_id": "client", "api_base": base}), false);
+    }
+}

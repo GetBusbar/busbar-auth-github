@@ -664,3 +664,16 @@ fn a_retry_after_date_before_the_epoch_is_a_past_instant() {
     let fields = ReplyFields::kept([("retry-after", &b"Wed, 31 Dec 1969 23:59:59 GMT"[..])]);
     assert_eq!(retry_hint(&fields, 100), Some(0));
 }
+
+#[test]
+fn a_form_token_error_skips_leading_empty_error() {
+    let body = "error=&error=bad_verification_code";
+    let got = github_error(body).expect("error field");
+    assert_eq!(error_text(&got), "bad_verification_code");
+
+    let l = login();
+    for status in [200, 400] {
+        let (_, end) = run(&l, vec![reply(status, body)]);
+        assert!(is_decline(&end), "status {status}: {end:?}");
+    }
+}
