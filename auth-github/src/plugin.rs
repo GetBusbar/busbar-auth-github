@@ -347,6 +347,76 @@ fn secret_failed(e: NeedErr) -> Fail {
     }
 }
 
+/// The most headers a GitHub OAuth FETCH hop sends inline: optional `content-type`, optional
+/// `authorization`, and up to two static hop headers ([`crate::REST_HEADERS`]).
+const MAX_HOP_HEADERS: usize = 4;
+
+const _: () = assert!(crate::REST_HEADERS.len() + 2 <= MAX_HOP_HEADERS);
+
+/// Header storage for one FETCH hop: up to [`MAX_HOP_HEADERS`] entries inline (zero heap
+/// allocation for all production hops), falling back to a `Vec` only if a hop supplies more.
+struct HopHeaders<'a> {
+    inline: [(&'a str, &'a [u8]); MAX_HOP_HEADERS],
+    len: usize,
+    spill: Vec<(&'a str, &'a [u8])>,
+}
+
+impl<'a> HopHeaders<'a> {
+    fn build(
+        has_body: bool,
+        auth: Option<&'a [u8]>,
+        static_headers: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        let total = usize::from(has_body) + usize::from(auth.is_some()) + static_headers.len();
+        if total <= MAX_HOP_HEADERS {
+            let mut inline = [("", &b""[..]); MAX_HOP_HEADERS];
+            let mut len = 0;
+            if has_body {
+                inline[len] = ("content-type", b"application/x-www-form-urlencoded");
+                len += 1;
+            }
+            if let Some(auth) = auth {
+                inline[len] = ("authorization", auth);
+                len += 1;
+            }
+            for &(name, value) in static_headers {
+                inline[len] = (name, value.as_bytes());
+                len += 1;
+            }
+            Self {
+                inline,
+                len,
+                spill: Vec::new(),
+            }
+        } else {
+            let mut spill = Vec::with_capacity(total);
+            if has_body {
+                spill.push((
+                    "content-type",
+                    b"application/x-www-form-urlencoded".as_slice(),
+                ));
+            }
+            if let Some(auth) = auth {
+                spill.push(("authorization", auth));
+            }
+            spill.extend(static_headers.iter().map(|&(n, v)| (n, v.as_bytes())));
+            Self {
+                inline: [("", &b""[..]); MAX_HOP_HEADERS],
+                len: 0,
+                spill,
+            }
+        }
+    }
+
+    fn as_slice(&self) -> &[(&'a str, &'a [u8])] {
+        if self.spill.is_empty() {
+            &self.inline[..self.len]
+        } else {
+            self.spill.as_slice()
+        }
+    }
+}
+
 impl Github {
     /// The trust handle for each hop. `TrustHandle::NONE` uses core's connector trust policy.
     fn trust(&self) -> TrustHandle {
@@ -378,18 +448,11 @@ impl Github {
             auth.extend_from_slice(token.as_slice());
             auth
         });
-        let mut headers: Vec<(&str, &[u8])> = Vec::with_capacity(hop.headers.len() + 2);
-        if !body.is_empty() {
-            headers.push(("content-type", b"application/x-www-form-urlencoded"));
-        }
-        if let Some(auth) = &auth {
-            headers.push(("authorization", auth.as_slice()));
-        }
-        headers.extend(hop.headers.iter().map(|(n, v)| (*n, v.as_bytes())));
+        let headers = HopHeaders::build(!body.is_empty(), auth.as_deref(), hop.headers);
         let request = Fetch {
             method: hop.method,
             url: &hop.url,
-            headers: &headers,
+            headers: headers.as_slice(),
             body: body.as_slice(),
             max_body: MAX_HOP_REPLY_BYTES as u64,
             trust: self.trust(),
