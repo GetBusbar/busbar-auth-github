@@ -161,6 +161,74 @@ fn token_form_reserves_only_the_encoded_credentials() {
     }
 }
 
+#[test]
+fn hop_headers_stay_inline_for_oauth_hops_and_spill_above_four() {
+    let token_hop = hop("callback-code", "pkce-verifier");
+    let token_headers = HopHeaders::build(true, None, token_hop.headers);
+    assert_eq!(token_headers.spill.capacity(), 0);
+    assert_eq!(
+        token_headers.as_slice(),
+        &[
+            (
+                "content-type",
+                b"application/x-www-form-urlencoded".as_slice()
+            ),
+            ("accept", b"application/json".as_slice()),
+        ]
+    );
+
+    let rest_hop = crate::rest_get("https://api.github.com/user".to_string());
+    let rest_headers = HopHeaders::build(false, Some(b"Bearer tok"), rest_hop.headers);
+    assert_eq!(rest_headers.spill.capacity(), 0);
+    assert_eq!(
+        rest_headers.as_slice(),
+        &[
+            ("authorization", b"Bearer tok".as_slice()),
+            ("user-agent", b"busbar".as_slice()),
+            ("accept", b"application/vnd.github+json".as_slice()),
+        ]
+    );
+
+    // Exact 4-entry inline boundary: body + auth + 2 static REST headers.
+    let at_cap = HopHeaders::build(true, Some(b"Bearer tok"), crate::REST_HEADERS);
+    assert_eq!(at_cap.spill.capacity(), 0);
+    assert_eq!(
+        at_cap.as_slice(),
+        &[
+            (
+                "content-type",
+                b"application/x-www-form-urlencoded".as_slice()
+            ),
+            ("authorization", b"Bearer tok".as_slice()),
+            ("user-agent", b"busbar".as_slice()),
+            ("accept", b"application/vnd.github+json".as_slice()),
+        ]
+    );
+
+    // Empty inline case.
+    let empty = HopHeaders::build(false, None, &[]);
+    assert_eq!(empty.spill.capacity(), 0);
+    assert!(empty.as_slice().is_empty());
+
+    // Spill fallback above 4 entries preserves exact order.
+    const EXTRA: &[(&str, &str)] = &[("a", "1"), ("b", "2"), ("c", "3")];
+    let spilled = HopHeaders::build(true, Some(b"Bearer tok"), EXTRA);
+    assert!(!spilled.spill.is_empty());
+    assert_eq!(
+        spilled.as_slice(),
+        &[
+            (
+                "content-type",
+                b"application/x-www-form-urlencoded".as_slice()
+            ),
+            ("authorization", b"Bearer tok".as_slice()),
+            ("a", b"1".as_slice()),
+            ("b", b"2".as_slice()),
+            ("c", b"3".as_slice()),
+        ]
+    );
+}
+
 #[cfg(feature = "golden")]
 mod complete_entry {
     use super::*;
