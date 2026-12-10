@@ -828,3 +828,22 @@ fn plain_login_and_parse_user_sanitize_login_and_display_name() {
         Some(MAX_NAME_CHARS)
     );
 }
+
+#[test]
+fn parse_access_token_decodes_form_parameter_names() {
+    assert!(holds(
+        parse_access_token("access%5Ftoken=synthetic_form&scope=x"),
+        "synthetic_form"
+    ));
+    assert!(holds(
+        parse_access_token("%61ccess%5ftoken=synthetic_form&token%5Ftype=Bearer"),
+        "synthetic_form"
+    ));
+    assert!(holds(
+        parse_access_token("access%5Ftoken=&access%5Ftoken=synthetic_second"),
+        "synthetic_second"
+    ));
+    assert!(parse_access_token("access_token=synthetic_tok&token%5Ftype=mac").is_none());
+    assert!(parse_access_token("access_token=synthetic_tok&token%5Ftype").is_none());
+    assert!(parse_access_token("access+token=synthetic_form").is_none());
+}

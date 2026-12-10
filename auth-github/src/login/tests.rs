@@ -732,3 +732,39 @@ fn relative_page_next_links_and_ghes_prefix_collision() {
     );
     assert!(matches!(end, Done::Outage { .. }), "{end:?}");
 }
+
+#[test]
+fn form_encoded_oauth_parameter_names_are_decoded() {
+    for (body, expected) in [
+        (
+            "%65rror=bad_verification_code&error_description=x",
+            "bad_verification_code",
+        ),
+        ("err%6Fr=invalid_grant", "invalid_grant"),
+        ("%65rror=&%65rror=expired_token", "expired_token"),
+    ] {
+        let got = github_error(body).expect("encoded error name");
+        assert_eq!(error_text(&got), expected, "{body}");
+    }
+    assert!(github_error("err+or=bad_verification_code").is_none());
+
+    let l = login();
+    for (status, body) in [
+        (200, "%65rror=bad_verification_code"),
+        (400, "err%6Fr=invalid_grant"),
+    ] {
+        let (_, end) = run(&l, vec![reply(status, body)]);
+        assert!(is_decline(&end), "status {status} body {body}: {end:?}");
+    }
+
+    let (hops, end) = run(
+        &l,
+        vec![
+            reply(200, "access%5Ftoken=synthetic_form&token%5Ftype=bearer"),
+            reply(200, USER),
+            reply(200, "[]"),
+        ],
+    );
+    assert_eq!(hops.len(), 3);
+    assert!(matches!(end, Done::Identity { .. }), "{end:?}");
+}

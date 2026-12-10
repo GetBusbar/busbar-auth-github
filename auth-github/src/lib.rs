@@ -377,14 +377,25 @@ pub(crate) fn parse_access_token(body: &str) -> Option<SecureVec> {
     }
     let mut token = None;
     for pair in trimmed.split('&') {
-        match pair.split_once('=') {
-            Some(("access_token", val)) if token.is_none() => {
+        if pair.is_empty() {
+            continue;
+        }
+        let (name, val) = pair.split_once('=').unwrap_or((pair, ""));
+        let decoded;
+        let name = if name.contains(['%', '+']) {
+            decoded = codec::percent_decode_lossy(name.as_bytes(), true);
+            decoded.as_slice()
+        } else {
+            name.as_bytes()
+        };
+        match name {
+            b"access_token" if token.is_none() => {
                 let val = codec::percent_decode_lossy(val.as_bytes(), true);
                 if !val.as_slice().is_empty() {
                     token = Some(val);
                 }
             }
-            Some(("token_type", val))
+            b"token_type"
                 if !codec::percent_decode_lossy(val.as_bytes(), true)
                     .as_slice()
                     .eq_ignore_ascii_case(b"bearer") =>
