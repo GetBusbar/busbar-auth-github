@@ -775,3 +775,56 @@ fn identities_are_byte_for_byte_the_format_built_ones_in_one_allocation() {
         }
     }
 }
+
+#[test]
+fn parse_access_token_rejects_non_bearer_form_token_type() {
+    assert!(parse_access_token("access_token=synthetic_tok&token_type=mac").is_none());
+    assert!(parse_access_token("token_type=mac&access_token=synthetic_tok").is_none());
+    assert!(holds(
+        parse_access_token("access_token=synthetic_tok&token_type=Bearer"),
+        "synthetic_tok"
+    ));
+}
+
+#[test]
+fn plain_login_and_parse_user_sanitize_login_and_display_name() {
+    let max_login = "a".repeat(MAX_LOGIN_BYTES);
+    assert!(plain_login(&max_login));
+    let over_login = "a".repeat(MAX_LOGIN_BYTES + 1);
+    assert!(!plain_login(&over_login));
+    for bad in ["", "a@b", "a/b", "a:b", "álice", "a\nb"] {
+        assert!(!plain_login(bad), "{bad:?}");
+        let body = serde_json::json!({"login": bad, "id": 1}).to_string();
+        assert!(parse_user(&body).is_none(), "{bad:?}");
+    }
+
+    let bidi_body = "{\"login\":\"octocat\",\"id\":42,\"name\":\"Alice\\u202eAdmin\"}";
+    let bidi_user = parse_user(bidi_body).expect("valid user");
+    assert_eq!(bidi_user.name, None);
+    assert_eq!(
+        principal(bidi_body, None).expect("principal").name,
+        "octocat"
+    );
+
+    let ctrl_body = r#"{"login":"octocat","id":42,"name":"Alice\nAdmin"}"#;
+    let ctrl_user = parse_user(ctrl_body).expect("valid user");
+    assert_eq!(ctrl_user.name, None);
+    assert_eq!(
+        principal(ctrl_body, None).expect("principal").name,
+        "octocat"
+    );
+
+    let empty_name_body = r#"{"login":"octocat","id":42,"name":""}"#;
+    assert_eq!(
+        principal(empty_name_body, None).expect("principal").name,
+        "octocat"
+    );
+
+    let long_name = "é".repeat(MAX_NAME_CHARS + 10);
+    let long_body = format!(r#"{{"login":"octocat","id":42,"name":"{long_name}"}}"#);
+    let long_user = parse_user(&long_body).expect("valid user");
+    assert_eq!(
+        long_user.name.as_deref().map(|n| n.chars().count()),
+        Some(MAX_NAME_CHARS)
+    );
+}

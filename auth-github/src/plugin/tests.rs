@@ -160,3 +160,112 @@ fn token_form_reserves_only_the_encoded_credentials() {
         );
     }
 }
+
+#[cfg(feature = "golden")]
+mod complete_entry {
+    use super::*;
+    use busbar_plugin_sdk::auth::{self as aw, tag as atag};
+    use busbar_plugin_sdk::ffi::host::{ChainBufs, OpenAnswer, OutLease, Started};
+    use busbar_plugin_sdk::ffi::image::Admitted;
+    use busbar_plugin_sdk::ffi::Host;
+    use busbar_plugin_sdk::host_side::answer::Answer;
+    use busbar_plugin_sdk::host_side::entry;
+    use busbar_plugin_sdk::host_side::host_vt::{host, CryptoOut, HostCrypto, Req, StreamDigest};
+    use busbar_plugin_sdk::host_side::watch::ENTRY_OPEN;
+    use busbar_plugin_sdk::records::{Reply, Writer};
+    use busbar_plugin_sdk::types::Call;
+
+    struct NoCrypto;
+    impl HostCrypto for NoCrypto {
+        fn crypto(_: &Req<'_>) -> CryptoOut {
+            CryptoOut::written(0, |_| Err(1))
+        }
+        fn random(_: &mut [u8]) -> Result<(), u32> {
+            Err(1)
+        }
+        fn hmac_sha256_parts(_: &[u8], _: &[&[u8]]) -> Result<[u8; 32], u32> {
+            Err(1)
+        }
+        fn digest_stream(_: u32) -> Result<Box<dyn StreamDigest>, u32> {
+            Err(1)
+        }
+    }
+
+    static HOST: Host = host::<NoCrypto>();
+    const SLOT: u32 = 1;
+    const MAX_OUT: usize = 64 * 1024;
+
+    fn run_complete(request: &[u8]) -> (Status, u32) {
+        let image = Admitted::linked(&PLUGIN).expect("linked image");
+        let mut block = vec![0; MAX_OUT];
+        let (open_status, inst) =
+            entry::guard_fixed(SLOT, ENTRY_OPEN, &mut block, |lease: &mut OutLease<'_>| {
+                match image.open::<aw::Marker>(
+                    &HOST,
+                    br#"{"client_id":"client"}"#.to_vec(),
+                    0,
+                    lease,
+                ) {
+                    OpenAnswer::Done(status, opened) => (status, opened),
+                    OpenAnswer::Chain(_) => panic!("unexpected open chain"),
+                }
+            })
+            .expect("open entry guard");
+        assert_eq!(open_status, Status::OK);
+        let inst = inst.expect("opened instance");
+
+        let slot = aw::slot::login;
+        let entry_index = u8::try_from(slot).expect("slot fits in u8");
+        let mut bufs = ChainBufs::new();
+        let at = bufs.push(request.to_vec());
+        let (status, bytes) = entry::guard_fixed(SLOT, entry_index, &mut block, |lease| {
+            let pack = |b: &ChainBufs, f: &mut dyn FnMut(&Call<'_>) -> Status| {
+                aw::pack::login(0, aw::LOGIN_COMPLETE, b.get(at), |c| f(c))
+            };
+            let status = match inst.start(slot, bufs, pack, lease) {
+                Started::Done(status) => status,
+                Started::Need(_) => panic!("expected immediate refusal or failure, got NEED"),
+            };
+            (status, lease.with_answer(<[u8]>::to_vec))
+        })
+        .expect("login entry guard");
+        let answer = Answer::parse(status, &bytes).expect("valid answer envelope");
+        let (code, _) = answer.fail().expect("expected FAIL record");
+        (status, code)
+    }
+
+    #[test]
+    fn complete_with_empty_code_and_server_error_returns_outage_not_decline() {
+        let state = v1_state(CORE_VERIFIER.as_bytes());
+        let mut req = Reply::new();
+        req.put_text(atag::L_REDIRECT_URI, "https://client.example/callback")
+            .expect("redirect_uri");
+        req.put_text(atag::L_STATE_KEY, "state-key")
+            .expect("state_key");
+        req.put_text(atag::L_CALLBACK_QUERY, "?code=&error=server_error")
+            .expect("callback_query");
+        req.put(atag::L_STATE, &state).expect("state");
+
+        let (status, code) = run_complete(req.as_bytes());
+        assert_eq!(status, Status::FAILED);
+        assert_eq!(code, failed::F_UNAVAILABLE);
+    }
+
+    #[test]
+    fn complete_with_l_connect_returns_unsupported() {
+        let state = v1_state(CORE_VERIFIER.as_bytes());
+        let mut req = Reply::new();
+        req.put_text(atag::L_REDIRECT_URI, "https://client.example/callback")
+            .expect("redirect_uri");
+        req.put_text(atag::L_STATE_KEY, "state-key")
+            .expect("state_key");
+        req.put_text(atag::L_CALLBACK_QUERY, "code=abc&state=state-key")
+            .expect("callback_query");
+        req.put(atag::L_STATE, &state).expect("state");
+        req.put_text(atag::L_CONNECT, "upstream").expect("connect");
+
+        let (status, code) = run_complete(req.as_bytes());
+        assert_eq!(status, Status::REFUSED);
+        assert_eq!(code, refused::R_UNSUPPORTED);
+    }
+}

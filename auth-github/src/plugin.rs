@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The kind impl: the GitHub login on the auth kind (`busbar_plugin_sdk::Auth`, ABI 3), its `Open`, its
-//! `check` (every endpoint the config names, TRANSPORT-SECURITY-POLICY §5) and the one `plugin!` line.
+//! `check` (every endpoint the config names, TRANSPORT-SECURITY-POLICY §5) and the one `typed_plugin!` line.
 //!
 //! * `describe` declares the one method this plugin serves, `login`, the REDIRECT login kind
 //!   (`FB_LOGIN_REDIRECT`), the settings schema and the two bound positions: `/client_secret` (a secret handle)
@@ -442,6 +442,7 @@ impl Github {
         }
         let verifier = state_verifier(input.state())?;
         let (code, provider_error) = input.callback_query().map_or((None, None), callback_code);
+        let code = code.filter(|c| !c.is_empty());
         let provider_error = provider_error.filter(|_| code.is_none());
         Ok(self
             .login

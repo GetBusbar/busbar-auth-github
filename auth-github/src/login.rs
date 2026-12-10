@@ -591,7 +591,7 @@ fn github_error(body: &str) -> Option<SecureVec> {
     }
     trimmed
         .split('&')
-        .find_map(|p| p.strip_prefix("error="))
+        .find_map(|p| p.strip_prefix("error=").filter(|v| !v.is_empty()))
         .map(|value| codec::percent_decode_lossy(value.as_bytes(), true))
 }
 
