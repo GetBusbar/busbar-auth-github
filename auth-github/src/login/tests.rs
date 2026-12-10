@@ -677,3 +677,58 @@ fn a_form_token_error_skips_leading_empty_error() {
         assert!(is_decline(&end), "status {status}: {end:?}");
     }
 }
+
+#[test]
+fn bearer_token_validation_enforces_rfc6750_b64token() {
+    let l = login();
+    for bad_token in [
+        r#"{"access_token":"tok\r\nen","token_type":"bearer"}"#,
+        r#"{"access_token":"tok en","token_type":"bearer"}"#,
+        r#"{"access_token":"=token","token_type":"bearer"}"#,
+        r#"{"access_token":"tok=en","token_type":"bearer"}"#,
+    ] {
+        let (hops, end) = run(&l, vec![reply(200, bad_token)]);
+        assert_eq!(hops.len(), 1, "{bad_token}");
+        assert!(matches!(end, Done::Outage { .. }), "{bad_token}: {end:?}");
+    }
+
+    let valid = r#"{"access_token":"Az09-._~+/==","token_type":"bearer"}"#;
+    let (hops, end) = run(
+        &l,
+        vec![reply(200, valid), reply(200, USER), reply(200, "[]")],
+    );
+    assert_eq!(hops.len(), 3);
+    assert!(matches!(end, Done::Identity { .. }), "{end:?}");
+}
+
+#[test]
+fn relative_page_next_links_and_ghes_prefix_collision() {
+    let l = login_with(r#"{"client_id":"c","api_base":"https://ghe.example/api/v3"}"#);
+    let page1 = [("link", r#"<?page=2>; rel="next""#)];
+    let page2 = [("link", r#"<orgs?page=3>; rel="next""#)];
+    let (hops, end) = run(
+        &l,
+        vec![
+            token(),
+            reply(200, USER),
+            reply_with(200, &page1, &orgs_page(1, 1)),
+            reply_with(200, &page2, &orgs_page(2, 1)),
+            reply(200, &orgs_page(3, 1)),
+        ],
+    );
+    assert_eq!(hops.len(), 5);
+    assert_eq!(hops[3].url, "https://ghe.example/api/v3/user/orgs?page=2");
+    assert_eq!(hops[4].url, "https://ghe.example/api/v3/user/orgs?page=3");
+    assert!(matches!(end, Done::Identity { .. }), "{end:?}");
+
+    let prefix_collision = [("link", r#"</api/v3evil/user/orgs?page=2>; rel="next""#)];
+    let (_, end) = run(
+        &l,
+        vec![
+            token(),
+            reply(200, USER),
+            reply_with(200, &prefix_collision, "[]"),
+        ],
+    );
+    assert!(matches!(end, Done::Outage { .. }), "{end:?}");
+}

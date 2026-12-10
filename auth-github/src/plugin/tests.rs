@@ -250,4 +250,22 @@ mod complete_entry {
         assert_eq!(status, Status::FAILED);
         assert_eq!(code, failed::F_UNAVAILABLE);
     }
+
+    #[test]
+    fn complete_with_l_connect_returns_unsupported() {
+        let state = v1_state(CORE_VERIFIER.as_bytes());
+        let mut req = Reply::new();
+        req.put_text(atag::L_REDIRECT_URI, "https://client.example/callback")
+            .expect("redirect_uri");
+        req.put_text(atag::L_STATE_KEY, "state-key")
+            .expect("state_key");
+        req.put_text(atag::L_CALLBACK_QUERY, "code=abc&state=state-key")
+            .expect("callback_query");
+        req.put(atag::L_STATE, &state).expect("state");
+        req.put_text(atag::L_CONNECT, "upstream").expect("connect");
+
+        let (status, code) = run_complete(req.as_bytes());
+        assert_eq!(status, Status::REFUSED);
+        assert_eq!(code, refused::R_UNSUPPORTED);
+    }
 }
