@@ -341,6 +341,8 @@ struct TokenWire<'a> {
     access_token: Option<&'a str>,
     #[serde(borrow)]
     token_type: Option<&'a str>,
+    #[serde(borrow)]
+    error: Option<&'a str>,
 }
 
 /// Parse the access token out of a token-endpoint response body, accepting BOTH the JSON shape
@@ -364,9 +366,10 @@ pub(crate) fn parse_access_token(body: &str) -> Option<SecureVec> {
         let mut decoded = SecureVec::zeroed(trimmed.len());
         let wire: TokenWire<'_> =
             sonic_rs::from_slice_borrowed(trimmed.as_bytes(), &mut decoded).ok()?;
-        if wire
-            .token_type
-            .is_some_and(|t| !t.eq_ignore_ascii_case("bearer"))
+        if wire.error.is_some()
+            || wire
+                .token_type
+                .is_some_and(|t| !t.eq_ignore_ascii_case("bearer"))
         {
             return None;
         }
@@ -402,6 +405,7 @@ pub(crate) fn parse_access_token(body: &str) -> Option<SecureVec> {
             {
                 return None;
             }
+            b"error" if !val.is_empty() => return None,
             _ => {}
         }
     }

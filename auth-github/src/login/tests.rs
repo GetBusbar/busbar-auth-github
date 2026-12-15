@@ -505,12 +505,13 @@ fn the_org_list_is_followed_past_page_one_on_the_api_origin() {
 #[test]
 fn the_org_list_stops_at_ten_pages_and_says_it_is_truncated() {
     let l = login();
-    let next = [(
-        "link",
-        r#"<https://api.github.com/user/orgs?page=2>; rel="next""#,
-    )];
     let mut answers = vec![token(), reply(200, USER)];
     for page in 0..MAX_ORG_PAGES as u64 {
+        let link = format!(
+            r#"<https://api.github.com/user/orgs?page={}>; rel="next""#,
+            page + 2
+        );
+        let next = [("link", link.as_str())];
         answers.push(reply_with(200, &next, &orgs_page(page * 10 + 1, 1)));
     }
     let (hops, end) = run(&l, answers);
@@ -767,4 +768,36 @@ fn form_encoded_oauth_parameter_names_are_decoded() {
     );
     assert_eq!(hops.len(), 3);
     assert!(matches!(end, Done::Identity { .. }), "{end:?}");
+}
+
+#[test]
+fn cyclic_org_next_link_fails_closed_as_outage() {
+    let l = login();
+    let page2 = [(
+        "link",
+        r#"<https://api.github.com/user/orgs?page=2>; rel="next""#,
+    )];
+    let (hops, end) = run(
+        &l,
+        vec![
+            token(),
+            reply(200, USER),
+            reply_with(200, &page2, &orgs_page(1, 1)),
+            reply_with(200, &page2, &orgs_page(2, 1)),
+        ],
+    );
+    assert_eq!(hops.len(), 4);
+    assert!(matches!(end, Done::Outage { .. }), "{end:?}");
+}
+
+#[test]
+fn token_response_2xx_with_error_field_is_rejected() {
+    assert!(crate::parse_access_token(
+        r#"{"access_token":"gho_synthetic","token_type":"bearer","error":"bad_verification_code"}"#
+    )
+    .is_none());
+    assert!(crate::parse_access_token(
+        "access_token=gho_synthetic&token_type=bearer&error=bad_verification_code"
+    )
+    .is_none());
 }
