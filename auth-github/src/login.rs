@@ -153,6 +153,8 @@ struct FlowState {
     hop: Hop,
     /// The current organization page URL, the base for relative pagination.
     org_page_url: String,
+    /// Organization page URLs already fetched in this flow, so a cyclic `rel="next"` fails closed.
+    seen_org_urls: Vec<String>,
 }
 
 /// One login in flight: the callback's first hop until it is sent, the step machine's state, the hops sent.
@@ -291,9 +293,12 @@ impl GithubLogin {
                 if !self.cfg.fetch_orgs {
                     return identify(build_principal(&self.domain, user, Vec::new()), false);
                 }
+                let first_url = orgs_endpoint(&self.cfg);
                 flow.state.user = Some(user);
                 flow.state.hop = Hop::Orgs;
-                Step::Send(rest_get(orgs_endpoint(&self.cfg)))
+                flow.state.org_page_url.clone_from(&first_url);
+                flow.state.seen_org_urls = vec![first_url.clone()];
+                Step::Send(rest_get(first_url))
             }
             Hop::Orgs => {
                 let FlowState {
@@ -302,6 +307,7 @@ impl GithubLogin {
                     mut orgs,
                     pages,
                     org_page_url,
+                    mut seen_org_urls,
                     ..
                 } = std::mem::take(&mut flow.state);
                 let (Some(user), Some(())) = (user, parse_org_groups_into(body, &mut orgs)) else {
@@ -337,16 +343,26 @@ impl GithubLogin {
                             "/user/orgs answered an invalid or foreign-origin next link; login cannot finish",
                         );
                     };
+                    let next_url: String = next.into();
+                    if seen_org_urls.iter().any(|seen| seen == &next_url) {
+                        return outage(
+                            None,
+                            Some(status),
+                            "/user/orgs answered a cyclic next link; login cannot finish",
+                        );
+                    }
                     if pages < MAX_ORG_PAGES {
+                        seen_org_urls.push(next_url.clone());
                         flow.state = FlowState {
                             access_token,
                             user: Some(user),
                             orgs,
                             pages,
                             hop: Hop::Orgs,
-                            org_page_url,
+                            org_page_url: next_url.clone(),
+                            seen_org_urls,
                         };
-                        return Step::Send(rest_get(next.into()));
+                        return Step::Send(rest_get(next_url));
                     }
                     truncated = true;
                 }
