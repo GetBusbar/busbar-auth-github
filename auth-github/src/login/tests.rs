@@ -768,3 +768,35 @@ fn form_encoded_oauth_parameter_names_are_decoded() {
     assert_eq!(hops.len(), 3);
     assert!(matches!(end, Done::Identity { .. }), "{end:?}");
 }
+
+#[test]
+fn cyclic_org_next_link_fails_closed_as_outage() {
+    let l = login();
+    let page2 = [(
+        "link",
+        r#"<https://api.github.com/user/orgs?page=2>; rel="next""#,
+    )];
+    let (hops, end) = run(
+        &l,
+        vec![
+            token(),
+            reply(200, USER),
+            reply_with(200, &page2, &orgs_page(1, 1)),
+            reply_with(200, &page2, &orgs_page(2, 1)),
+        ],
+    );
+    assert_eq!(hops.len(), 4);
+    assert!(matches!(end, Done::Outage { .. }), "{end:?}");
+}
+
+#[test]
+fn token_response_2xx_with_error_field_is_rejected() {
+    assert!(crate::parse_access_token(
+        r#"{"access_token":"gho_synthetic","token_type":"bearer","error":"bad_verification_code"}"#
+    )
+    .is_none());
+    assert!(crate::parse_access_token(
+        "access_token=gho_synthetic&token_type=bearer&error=bad_verification_code"
+    )
+    .is_none());
+}
