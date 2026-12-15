@@ -505,12 +505,13 @@ fn the_org_list_is_followed_past_page_one_on_the_api_origin() {
 #[test]
 fn the_org_list_stops_at_ten_pages_and_says_it_is_truncated() {
     let l = login();
-    let next = [(
-        "link",
-        r#"<https://api.github.com/user/orgs?page=2>; rel="next""#,
-    )];
     let mut answers = vec![token(), reply(200, USER)];
     for page in 0..MAX_ORG_PAGES as u64 {
+        let link = format!(
+            r#"<https://api.github.com/user/orgs?page={}>; rel="next""#,
+            page + 2
+        );
+        let next = [("link", link.as_str())];
         answers.push(reply_with(200, &next, &orgs_page(page * 10 + 1, 1)));
     }
     let (hops, end) = run(&l, answers);
