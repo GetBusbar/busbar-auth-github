@@ -33,7 +33,7 @@ use serde::Deserialize;
 use crate::{
     build_principal, build_token_exchange, orgs_endpoint, parse_access_token,
     parse_org_groups_into, parse_user, rest_get, user_endpoint, valid_bearer_token, GhUser,
-    GitHubConfig, HopSpec, IdentityDomain, Principal, ORGS_PATH, TOKEN_PATH, USER_PATH,
+    GitHubConfig, HopSpec, IdentityDomain, OrgIds, Principal, ORGS_PATH, TOKEN_PATH, USER_PATH,
 };
 
 /// The most `/user/orgs` pages read per login (requests ask for [`crate::ORGS_PER_PAGE`] entries a
@@ -147,7 +147,7 @@ struct FlowState {
     access_token: Option<SecureVec>,
     user: Option<GhUser>,
     /// The org groups the pages read so far gave.
-    orgs: Vec<u64>,
+    orgs: OrgIds,
     /// The org pages read so far.
     pages: usize,
     /// The hop the next answer is the answer of (the one sent last).
@@ -178,8 +178,8 @@ pub(crate) struct GithubLogin {
 impl GithubLogin {
     /// A new GitHub callback flow. `code_verifier` is the PKCE verifier the plugin minted at BEGIN and read
     /// back from STATE (never core's `L_CODE_VERIFIER`). The nonce core minted is unused: GitHub identity
-    /// comes from authenticated REST /user, not an OIDC ID token. `provider_error` is the callback's `error`
-    /// when it carried no `code` (`callback_error` judges it at the first step).
+    /// comes from authenticated REST /user, not an OIDC ID token. `provider_error` is the callback's `error`,
+    /// kept only when no token exchange can be built (`callback_error` judges it at the first step).
     pub(crate) fn start(
         &self,
         code: Option<SecureVec>,
@@ -195,6 +195,7 @@ impl GithubLogin {
                 ),
                 _ => None,
             };
+        // A usable code outranks the provider's `error`; an unusable one does not hide it.
         let provider_error = provider_error.filter(|_| first.is_none());
         Flow {
             first,
@@ -368,7 +369,10 @@ impl GithubLogin {
                     }
                     truncated = true;
                 }
-                identify(build_principal(&self.domain, user, orgs), truncated)
+                identify(
+                    build_principal(&self.domain, user, orgs.into_vec()),
+                    truncated,
+                )
             }
         }
     }

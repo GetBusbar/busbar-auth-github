@@ -38,9 +38,10 @@ pub(crate) mod settings;
 
 use busbar_plugin_sdk::codec;
 use busbar_plugin_sdk::secure::SecureVec;
-use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
+use serde::de::{value::MapAccessDeserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
 use sonic_rs::JsonValueTrait;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -189,15 +190,15 @@ pub(crate) fn is_scope_token(s: &str) -> bool {
 /// The scopes the authorize URL asks for, lent: the configured ones then `extra` (the host's requested
 /// scopes), order preserved, each once. An `extra` that is not a valid RFC 6749 scope-token is dropped
 /// (defence-in-depth: the host is trusted, but a malformed scope must not reach the authorize URL).
-fn scopes<'a>(
-    cfg: &'a GitHubConfig,
-    extra: impl Iterator<Item = &'a str> + Clone,
-) -> impl Iterator<Item = &'a str> + Clone {
-    let all = cfg.scopes.iter().map(String::as_str).chain(extra);
-    all.clone()
-        .enumerate()
-        .filter(move |&(i, s)| is_scope_token(s) && !all.clone().take(i).any(|x| x == s))
-        .map(|(_, s)| s)
+fn scopes<'a>(cfg: &'a GitHubConfig, extra: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut seen = BTreeSet::new();
+    let mut scopes = Vec::with_capacity(cfg.scopes.len());
+    for s in cfg.scopes.iter().map(String::as_str).chain(extra) {
+        if is_scope_token(s) && seen.insert(s) {
+            scopes.push(s);
+        }
+    }
+    scopes
 }
 
 /// The length of `s` once percent-encoded for a URL query value: RFC 3986 unreserved bytes stay literal,
@@ -227,7 +228,7 @@ pub(crate) fn build_github_authorize_url<'a>(
     redirect_uri: &str,
     state: &str,
     code_challenge: &str,
-    extra_scopes: impl IntoIterator<Item = &'a str, IntoIter: Clone>,
+    extra_scopes: impl IntoIterator<Item = &'a str>,
 ) -> String {
     const AUTHORIZE: &str = "/login/oauth/authorize?response_type=code&client_id=";
     const REDIRECT: &str = "&redirect_uri=";
@@ -245,7 +246,7 @@ pub(crate) fn build_github_authorize_url<'a>(
         + pct_len(redirect_uri)
         + SCOPE.len()
         + scopes
-            .clone()
+            .iter()
             .map(|s| pct_len(s) + SPACE.len())
             .sum::<usize>()
             .saturating_sub(SPACE.len())
@@ -261,7 +262,7 @@ pub(crate) fn build_github_authorize_url<'a>(
     url.push_str(REDIRECT);
     codec::push_percent_encoded(&mut url, redirect_uri.as_bytes(), b"");
     url.push_str(SCOPE);
-    for (i, scope) in scopes.enumerate() {
+    for (i, scope) in scopes.iter().enumerate() {
         if i > 0 {
             url.push_str(SPACE);
         }
@@ -635,31 +636,96 @@ struct OrgWire {
     id: Option<sonic_rs::Value>,
 }
 
+impl OrgWire {
+    /// The entry's positive numeric id, when its login is a plain GitHub login (checked, never emitted).
+    fn id(&self) -> Option<u64> {
+        self.login
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .filter(|s| plain_login(s))?;
+        self.id
+            .as_ref()
+            .and_then(|v| v.as_u64())
+            .filter(|id| *id != 0)
+    }
+}
+
+/// One `/user/orgs` page's ids, staged on the stack. Each entry is judged as the decoder reaches it, so a
+/// malformed entry or one past [`ORGS_PER_PAGE`] stops the decode before the rest is materialised.
+struct OrgPage {
+    ids: [u64; ORGS_PER_PAGE],
+    len: usize,
+}
+
+impl<'de> Deserialize<'de> for OrgPage {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PageVisitor;
+
+        impl<'de> Visitor<'de> for PageVisitor {
+            type Value = OrgPage;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON array of at most 100 organizations")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<OrgPage, A::Error> {
+                let mut page = OrgPage {
+                    ids: [0; ORGS_PER_PAGE],
+                    len: 0,
+                };
+                while let Some(Object(org)) = seq.next_element::<Object<OrgWire>>()? {
+                    let slot = page
+                        .ids
+                        .get_mut(page.len)
+                        .ok_or_else(|| A::Error::custom("more organizations than a page holds"))?;
+                    *slot = org
+                        .id()
+                        .ok_or_else(|| A::Error::custom("a malformed organization"))?;
+                    page.len += 1;
+                }
+                Ok(page)
+            }
+        }
+
+        deserializer.deserialize_seq(PageVisitor)
+    }
+}
+
+/// The org ids a login read, in first-seen order, each once; `seen` makes the membership test O(log n).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct OrgIds {
+    ids: Vec<u64>,
+    seen: BTreeSet<u64>,
+}
+
+impl OrgIds {
+    fn insert(&mut self, id: u64) {
+        if self.seen.insert(id) {
+            self.ids.push(id);
+        }
+    }
+
+    /// The ids, in first-seen order.
+    #[cfg(test)]
+    pub(crate) fn as_slice(&self) -> &[u64] {
+        &self.ids
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<u64> {
+        self.ids
+    }
+}
+
 /// Parse one bounded organization page into immutable positive numeric IDs, appended to `groups` (left
 /// as it was when the page is refused). An id `groups` already holds is not appended again: an org that
 /// moves between offset pages while they are read, or a page read twice, is still one grant.
 /// The login is checked as profile metadata but never emitted as an authorization role.
 /// Any malformed entry refuses the whole page; a valid empty page has no org grants.
-pub(crate) fn parse_org_groups_into(body: &str, groups: &mut Vec<u64>) -> Option<()> {
-    let orgs: Vec<Object<OrgWire>> = sonic_rs::from_str(body.trim()).ok()?;
-    // Stage one bounded page on the stack so a bad entry cannot mutate the accumulated groups.
-    let mut page = [0; ORGS_PER_PAGE];
-    let page = page.get_mut(..orgs.len())?;
-    for (Object(org), id) in orgs.iter().zip(page.iter_mut()) {
-        org.login
-            .as_ref()
-            .and_then(|v| v.as_str())
-            .filter(|s| plain_login(s))?;
-        *id = org
-            .id
-            .as_ref()
-            .and_then(|v| v.as_u64())
-            .filter(|id| *id != 0)?;
-    }
-    for &id in &*page {
-        if !groups.contains(&id) {
-            groups.push(id);
-        }
+pub(crate) fn parse_org_groups_into(body: &str, groups: &mut OrgIds) -> Option<()> {
+    // The whole page is judged before any id reaches the accumulated groups.
+    let page: OrgPage = sonic_rs::from_str(body.trim()).ok()?;
+    for &id in page.ids.get(..page.len)? {
+        groups.insert(id);
     }
     Some(())
 }

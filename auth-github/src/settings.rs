@@ -48,6 +48,7 @@ fn parse_base(key: &str, raw: &str) -> Result<url::Url, Fail> {
 
 fn canonical_web_base(key: &str, raw: &str) -> Result<String, Fail> {
     let url = parse_base(key, raw)?;
+    // Credentials here would ride every authorize redirect or the token FETCH URL.
     if !url.username().is_empty() || url.password().is_some() {
         return Err(config_refusal(format!(
             "settings.{key}: credentials are refused"
@@ -55,7 +56,7 @@ fn canonical_web_base(key: &str, raw: &str) -> Result<String, Fail> {
     }
     if url.query().is_some() || url.fragment().is_some() {
         return Err(config_refusal(format!(
-            "settings.{key}: query and fragment are refused"
+            "settings.{key}: credentials, query and fragment are refused"
         )));
     }
     Ok(url.as_str().trim_end_matches('/').to_owned())
