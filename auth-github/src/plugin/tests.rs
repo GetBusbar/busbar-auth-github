@@ -320,6 +320,19 @@ mod complete_entry {
     }
 
     #[test]
+    fn complete_with_code_and_server_error_without_redirect_uri_returns_outage() {
+        let state = v1_state(CORE_VERIFIER.as_bytes());
+        let mut req = Reply::new();
+        req.put_text(atag::L_CALLBACK_QUERY, "?code=abc&error=server_error")
+            .expect("callback_query");
+        req.put(atag::L_STATE, &state).expect("state");
+
+        let (status, code) = run_complete(req.as_bytes());
+        assert_eq!(status, Status::FAILED);
+        assert_eq!(code, failed::F_UNAVAILABLE);
+    }
+
+    #[test]
     fn complete_with_l_connect_returns_unsupported() {
         let state = v1_state(CORE_VERIFIER.as_bytes());
         let mut req = Reply::new();
