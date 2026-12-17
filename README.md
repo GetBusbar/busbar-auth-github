@@ -73,8 +73,8 @@ until the host implements that route.
 | `client_secret` | secret reference | *(none)* | Bound by core to a secret handle before `check`/`open`. An instance opened without one logs a warning and omits it from the token exchange |
 | `scopes` | array of strings | `["read:org","read:user"]` | Each entry must be an RFC 6749 §3.3 scope token (no spaces, `"`, `\` or control characters). Scopes the host requests at begin are appended after the configured ones; entries that are not valid scope tokens are dropped and duplicates removed |
 | `api_base` | string | `https://api.github.com` | REST API base; GHES: `https://<host>/api/v3`. Also defines the identity domain. Credentials, query, fragment, whitespace and control characters are refused |
-| `authorize_base` | string | `https://github.com` | Browser authorization base; GHES: `https://<host>`. Query and fragment are refused |
-| `token_base` | string | `https://github.com` | Token endpoint base; GHES: `https://<host>`. Query and fragment are refused |
+| `authorize_base` | string | `https://github.com` | Browser authorization base; GHES: `https://<host>`. Credentials, query and fragment are refused |
+| `token_base` | string | `https://github.com` | Token endpoint base; GHES: `https://<host>`. Credentials, query and fragment are refused |
 | `fetch_orgs` | bool | `true` | `false` skips the organization lookup and emits only the user grant. `true` requires `scopes` to include `read:org`, `write:org`, `admin:org` or `user` |
 | `ca_cert_pem` | PEM string | *(none)* | Instance CA for GitHub Enterprise Server. Core parses it during binding and passes a trust handle |
 

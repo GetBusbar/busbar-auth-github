@@ -133,6 +133,7 @@ pub(crate) enum Done {
 }
 
 /// What `advance` decided.
+#[derive(Debug)]
 pub(crate) enum Step {
     /// Send this hop, then call `advance` with its answer.
     Send(HopSpec),
@@ -194,6 +195,7 @@ impl GithubLogin {
                 ),
                 _ => None,
             };
+        let provider_error = provider_error.filter(|_| first.is_none());
         Flow {
             first,
             provider_error,
