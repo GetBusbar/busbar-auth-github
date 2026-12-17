@@ -64,9 +64,9 @@ fn authorize_url_by_format(
 
 /// One organization page's ids ([`parse_org_groups_into`] over an empty list).
 fn parse_org_groups(body: &str) -> Option<Vec<u64>> {
-    let mut groups = Vec::new();
+    let mut groups = OrgIds::default();
     parse_org_groups_into(body, &mut groups)?;
-    Some(groups)
+    Some(groups.into_vec())
 }
 
 /// Whether `token` holds exactly `want`.
@@ -337,26 +337,30 @@ fn user_and_org_records_require_json_objects() {
     let user = parse_user(r#"{"login":"sample","id":42,"name":"Sample"}"#).expect("object");
     assert_eq!(user.id, 42);
 
-    let mut groups = vec![7];
+    let mut groups = OrgIds::default();
+    assert_eq!(
+        parse_org_groups_into(r#"[{"login":"seed-org","id":7}]"#, &mut groups),
+        Some(())
+    );
     assert_eq!(
         parse_org_groups_into(r#"[{"login":"example-org","id":13}]"#, &mut groups),
         Some(())
     );
-    assert_eq!(groups, [7, 13]);
+    assert_eq!(groups.as_slice(), [7, 13]);
 
     let user = parse_user(r#"["sample",42,"Sample"]"#);
     let page = parse_org_groups_into(
         r#"[{"login":"another-org","id":14},["sample-org",15]]"#,
         &mut groups,
     );
-    assert_eq!((user, page, groups), (None, None, vec![7, 13]));
+    assert_eq!((user, page, groups.as_slice()), (None, None, &[7, 13][..]));
 }
 
 /// An org that moves onto the next offset page while the pages are read (or a page read twice) is one
 /// grant, not two.
 #[test]
 fn an_org_read_on_two_pages_is_one_grant() {
-    let mut groups = Vec::new();
+    let mut groups = OrgIds::default();
     assert_eq!(
         parse_org_groups_into(
             r#"[{"login":"first-org","id":3},{"login":"moved-org","id":4}]"#,
@@ -371,7 +375,7 @@ fn an_org_read_on_two_pages_is_one_grant() {
         ),
         Some(())
     );
-    assert_eq!(groups, [3, 4, 5]);
+    assert_eq!(groups.as_slice(), [3, 4, 5]);
 }
 
 #[test]
