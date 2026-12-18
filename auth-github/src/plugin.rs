@@ -506,7 +506,6 @@ impl Github {
         let verifier = state_verifier(input.state())?;
         let (code, provider_error) = input.callback_query().map_or((None, None), callback_code);
         let code = code.filter(|c| !c.is_empty());
-        let provider_error = provider_error.filter(|_| code.is_none());
         Ok(self
             .login
             .start(code, input.redirect_uri(), Some(verifier), provider_error))

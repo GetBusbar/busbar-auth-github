@@ -134,6 +134,17 @@ fn oauth_bases_allow_paths_and_reject_queries_and_fragments() {
             settings[key] = json!(base);
             check(&settings, accepted);
         }
+        for bad in [
+            "https://svc:hunter2@ghe.example",
+            "https://svc@ghe.example/enterprise",
+        ] {
+            let mut settings = json!({"client_id": "client"});
+            settings[key] = json!(bad);
+            check(&settings, false);
+            let bytes = serde_json::to_vec(&settings).expect("settings JSON");
+            let err = read(&bytes).expect_err("userinfo must be refused");
+            assert!(!format!("{err:?}").contains("hunter2"));
+        }
     }
 }
 

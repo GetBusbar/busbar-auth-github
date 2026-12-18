@@ -801,3 +801,19 @@ fn token_response_2xx_with_error_field_is_rejected() {
     )
     .is_none());
 }
+
+#[test]
+fn provider_error_takes_precedence_when_code_cannot_build_first_hop() {
+    let l = login();
+    let mut flow = l.start(
+        Some(SecureVec::from(b"abc".as_slice())),
+        None,
+        Some("verifier"),
+        Some(SecureVec::from(b"server_error".as_slice())),
+    );
+    let step = l.advance(&mut flow, None, 0);
+    assert!(
+        matches!(step, Step::Done(Done::Outage { .. })),
+        "code + server_error without redirect_uri must surface outage: {step:?}"
+    );
+}

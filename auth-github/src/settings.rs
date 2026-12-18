@@ -48,6 +48,11 @@ fn parse_base(key: &str, raw: &str) -> Result<url::Url, Fail> {
 
 fn canonical_web_base(key: &str, raw: &str) -> Result<String, Fail> {
     let url = parse_base(key, raw)?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(config_refusal(format!(
+            "settings.{key}: credentials are refused"
+        )));
+    }
     if url.query().is_some() || url.fragment().is_some() {
         return Err(config_refusal(format!(
             "settings.{key}: query and fragment are refused"
@@ -61,8 +66,8 @@ fn canonical_web_base(key: &str, raw: &str) -> Result<String, Fail> {
 /// # Errors
 /// REFUSED R_CONFIG naming the field: not a JSON object, an unknown key, a wrong type, a missing or empty
 /// `client_id`, a scope that is no RFC 6749 scope token, `fetch_orgs` with no scope that reads orgs, a base
-/// that is not an http(s) URL with a host, an OAuth base with a query or fragment, an `api_base` that is
-/// no identity domain, a handle that is 0.
+/// that is not an http(s) URL with a host, an OAuth base with credentials, a query or a fragment, an
+/// `api_base` that is no identity domain, a handle that is 0.
 pub(crate) fn read(config: &[u8]) -> Result<(GitHubConfig, IdentityDomain), Fail> {
     let Object(cfg): Object<GitHubConfig> =
         sonic_rs::from_slice(config).map_err(|e| config_refusal(decoder_line(&e)))?;

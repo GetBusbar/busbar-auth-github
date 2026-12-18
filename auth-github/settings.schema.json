@@ -41,18 +41,18 @@
       "type": "string",
       "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://",
       "default": "https://github.com",
-      "description": "HTTP(S) base with a host for the browser authorization endpoint. Queries and fragments are refused.",
+      "description": "HTTP(S) base with a host for the browser authorization endpoint. Credentials, queries and fragments are refused.",
       "not": {
-        "pattern": "[?#]"
+        "pattern": "[?#]|^[Hh][Tt][Tt][Pp][Ss]?://[^/]*@"
       }
     },
     "token_base": {
       "type": "string",
       "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://",
       "default": "https://github.com",
-      "description": "HTTP(S) base with a host for the token endpoint. Queries and fragments are refused.",
+      "description": "HTTP(S) base with a host for the token endpoint. Credentials, queries and fragments are refused.",
       "not": {
-        "pattern": "[?#]"
+        "pattern": "[?#]|^[Hh][Tt][Tt][Pp][Ss]?://[^/]*@"
       }
     },
     "fetch_orgs": {
