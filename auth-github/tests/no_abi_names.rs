@@ -133,9 +133,14 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
                     while chars.next_if_eq(&'#').is_some() {
                         hashes += 1;
                     }
-                    chars.next();
-                    skip_string(&mut chars, &mut line, hashes);
-                    continue;
+                    if chars.next_if_eq(&'"').is_some() {
+                        skip_string(&mut chars, &mut line, hashes);
+                        continue;
+                    }
+                    if word == "r" && hashes == 1 {
+                        // Leave the identifier itself for the next iteration.
+                        continue;
+                    }
                 }
                 out.push((line, Tok::Word(word)));
             }
@@ -193,6 +198,21 @@ fn scan_dir(dir: &std::path::Path, found: &mut Vec<String>) {
             }
         }
     }
+}
+
+#[test]
+fn raw_identifiers_do_not_hide_sdk_paths() {
+    let src = r##"let r#type = r#"busbar_plugin_sdk::ffi"#;
+use busbar_plugin_sdk::records;
+let _ = br#"busbar_plugin_sdk::wire"#;
+use r#busbar_plugin_sdk::r#bridge;"##;
+    assert_eq!(
+        scan(src),
+        [
+            (2, "busbar_plugin_sdk::records".to_owned()),
+            (4, "busbar_plugin_sdk::bridge".to_owned()),
+        ]
+    );
 }
 
 #[test]

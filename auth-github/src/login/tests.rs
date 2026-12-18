@@ -19,7 +19,7 @@ fn login_with(config: &str) -> GithubLogin {
 }
 
 fn login() -> GithubLogin {
-    login_with(r#"{"client_id":"Iv1.client"}"#)
+    login_with(r#"{"client_id":"Iv1.client","client_secret":{"$secret":1}}"#)
 }
 
 fn reply(status: u16, body: &str) -> Answer {
@@ -90,7 +90,12 @@ fn token() -> Answer {
 
 fn orgs_page(first_id: u64, n: u64) -> String {
     let entries: Vec<String> = (0..n)
-        .map(|i| format!(r#"{{"login":"o{i}","id":{}}}"#, first_id + i))
+        .map(|i| {
+            format!(
+                r#"{{"state":"active","organization":{{"login":"o{i}","id":{}}}}}"#,
+                first_id + i
+            )
+        })
         .collect();
     format!("[{}]", entries.join(","))
 }
@@ -113,14 +118,17 @@ fn is_decline(end: &Done) -> bool {
 #[test]
 fn a_member_signs_in_with_the_user_and_org_groups() {
     let l = login();
-    let orgs = r#"[{"login":"github","id":3},{"login":"octo-org","id":4}]"#;
+    let orgs = r#"[
+        {"state":"active","organization":{"login":"github","id":3},"user":{"id":583231}},
+        {"state":"active","organization":{"login":"octo-org","id":4}}
+    ]"#;
     let (hops, end) = run(&l, vec![token(), reply(200, USER), reply(200, orgs)]);
     assert_eq!(
         hops.iter().map(|h| h.url.as_str()).collect::<Vec<_>>(),
         [
             "https://github.com/login/oauth/access_token",
             "https://api.github.com/user",
-            "https://api.github.com/user/orgs?per_page=100",
+            "https://api.github.com/user/memberships/orgs?state=active&per_page=100",
         ]
     );
     let Done::Identity {
@@ -176,15 +184,14 @@ fn the_rest_hops_present_the_bearer_the_token_step_gave_and_no_other() {
     );
     // A poisoned org list cannot swap the token mid-flow.
     let hop = send(l.advance(&mut flow, Some(reply(200, USER)), 1_000));
-    assert!(hop.url.contains("/user/orgs"));
-    let poisoned =
-        r#"[{"login":"acme","id":1,"description":"x&access_token=synthetic_ATTACKER&y"}]"#;
+    assert!(hop.url.contains("/user/memberships/orgs"));
+    let poisoned = r#"[{"state":"active","organization":{"login":"acme","id":1,"description":"x&access_token=synthetic_ATTACKER&y"}}]"#;
     // The poisoned page names a next page, so the flow keeps its token past it and the check can fail.
     let next = reply_with(
         200,
         &[(
             "link",
-            r#"<https://api.github.com/user/orgs?per_page=100&page=2>; rel="next""#,
+            r#"<https://api.github.com/user/memberships/orgs?state=active&per_page=100&page=2>; rel="next""#,
         )],
         poisoned,
     );
@@ -200,7 +207,9 @@ fn the_rest_hops_present_the_bearer_the_token_step_gave_and_no_other() {
 
 #[test]
 fn fetch_orgs_false_identifies_after_user_with_two_hops() {
-    let l = login_with(r#"{"client_id":"Iv1.client","fetch_orgs":false,"scopes":["read:user"]}"#);
+    let l = login_with(
+        r#"{"client_id":"Iv1.client","client_secret":{"$secret":1},"fetch_orgs":false,"scopes":["read:user"]}"#,
+    );
     let (hops, end) = run(&l, vec![token(), reply(200, USER)]);
     assert_eq!(hops.len(), 2);
     let Done::Identity { principal, .. } = end else {
@@ -214,7 +223,7 @@ fn fetch_orgs_false_identifies_after_user_with_two_hops() {
 #[test]
 fn the_ghes_bases_name_the_hops() {
     let l = login_with(
-        r#"{"client_id":"c","api_base":"https://ghe.corp.example/api/v3","authorize_base":"https://ghe.corp.example","token_base":"https://ghe.corp.example"}"#,
+        r#"{"client_id":"c","client_secret":{"$secret":1},"api_base":"https://ghe.corp.example/api/v3","authorize_base":"https://ghe.corp.example","token_base":"https://ghe.corp.example"}"#,
     );
     let (hops, _) = run(&l, vec![token(), reply(200, USER), reply(200, "[]")]);
     assert_eq!(
@@ -438,7 +447,15 @@ fn an_unreadable_user_or_org_list_is_an_outage_never_a_zero_group_login() {
         let (_, end) = run(&l, vec![token(), reply(200, user)]);
         assert!(matches!(end, Done::Outage { .. }), "{user}");
     }
-    for orgs in ["[{bad", r#"{"message":"Not Found"}"#, r#"[{"login":"a"}]"#] {
+    for orgs in [
+        "[{bad",
+        r#"{"message":"Not Found"}"#,
+        r#"[{"state":"active","organization":{"login":"a"}}]"#,
+        r#"[{"state":"pending","organization":{"login":"invited","id":3}}]"#,
+        r#"[{"organization":{"login":"unknown","id":3}}]"#,
+        r#"[{"state":"active","organization":["acme",3]}]"#,
+        r#"[{"login":"acme","id":3}]"#,
+    ] {
         let (_, end) = run(&l, vec![token(), reply(200, USER), reply(200, orgs)]);
         assert!(matches!(end, Done::Outage { .. }), "{orgs}");
     }
@@ -500,7 +517,7 @@ fn the_org_list_is_followed_past_page_one_on_the_api_origin() {
     let l = login();
     let next = [(
         "link",
-        r#"<https://api.github.com/user/orgs?per_page=100&page=2>; rel="next""#,
+        r#"<https://api.github.com/user/memberships/orgs?state=active&per_page=100&page=2>; rel="next""#,
     )];
     let (hops, end) = run(
         &l,
@@ -514,7 +531,7 @@ fn the_org_list_is_followed_past_page_one_on_the_api_origin() {
     assert_eq!(hops.len(), 4);
     assert_eq!(
         hops[3].url,
-        "https://api.github.com/user/orgs?per_page=100&page=2"
+        "https://api.github.com/user/memberships/orgs?state=active&per_page=100&page=2"
     );
     let Done::Identity {
         principal,
@@ -533,7 +550,7 @@ fn the_org_list_stops_at_ten_pages_and_says_it_is_truncated() {
     let mut answers = vec![token(), reply(200, USER)];
     for page in 0..MAX_ORG_PAGES as u64 {
         let link = format!(
-            r#"<https://api.github.com/user/orgs?page={}>; rel="next""#,
+            r#"<https://api.github.com/user/memberships/orgs?page={}>; rel="next""#,
             page + 2
         );
         let next = [("link", link.as_str())];
@@ -556,10 +573,10 @@ fn the_org_list_stops_at_ten_pages_and_says_it_is_truncated() {
 fn a_next_link_off_the_api_origin_or_unreadable_is_an_outage() {
     let l = login();
     for link in [
-        r#"<https://evil.example/user/orgs?page=2>; rel="next""#,
-        r#"<http://api.github.com/user/orgs?page=2>; rel="next""#,
-        r#"<https://u:p@api.github.com/user/orgs?page=2>; rel="next""#,
-        r#"<https://api.github.com:8443/user/orgs?page=2>; rel="next""#,
+        r#"<https://evil.example/user/memberships/orgs?page=2>; rel="next""#,
+        r#"<http://api.github.com/user/memberships/orgs?page=2>; rel="next""#,
+        r#"<https://u:p@api.github.com/user/memberships/orgs?page=2>; rel="next""#,
+        r#"<https://api.github.com:8443/user/memberships/orgs?page=2>; rel="next""#,
         "garbage",
     ] {
         let fields = [("link", link)];
@@ -573,8 +590,13 @@ fn a_next_link_off_the_api_origin_or_unreadable_is_an_outage() {
 
 #[test]
 fn a_relative_next_link_resolves_against_the_page_it_came_on() {
-    let l = login_with(r#"{"client_id":"c","api_base":"https://ghe.example/api/v3"}"#);
-    let ok = [("link", r#"</api/v3/user/orgs?page=2>; rel="next""#)];
+    let l = login_with(
+        r#"{"client_id":"c","client_secret":{"$secret":1},"api_base":"https://ghe.example/api/v3"}"#,
+    );
+    let ok = [(
+        "link",
+        r#"</api/v3/user/memberships/orgs?page=2>; rel="next""#,
+    )];
     let (hops, _) = run(
         &l,
         vec![
@@ -584,8 +606,14 @@ fn a_relative_next_link_resolves_against_the_page_it_came_on() {
             reply(200, "[]"),
         ],
     );
-    assert_eq!(hops[3].url, "https://ghe.example/api/v3/user/orgs?page=2");
-    let off_base = [("link", r#"</other/user/orgs?page=2>; rel="next""#)];
+    assert_eq!(
+        hops[3].url,
+        "https://ghe.example/api/v3/user/memberships/orgs?page=2"
+    );
+    let off_base = [(
+        "link",
+        r#"</other/user/memberships/orgs?page=2>; rel="next""#,
+    )];
     let (_, end) = run(
         &l,
         vec![token(), reply(200, USER), reply_with(200, &off_base, "[]")],
@@ -729,7 +757,9 @@ fn bearer_token_validation_enforces_rfc6750_b64token() {
 
 #[test]
 fn relative_page_next_links_and_ghes_prefix_collision() {
-    let l = login_with(r#"{"client_id":"c","api_base":"https://ghe.example/api/v3"}"#);
+    let l = login_with(
+        r#"{"client_id":"c","client_secret":{"$secret":1},"api_base":"https://ghe.example/api/v3"}"#,
+    );
     let page1 = [("link", r#"<?page=2>; rel="next""#)];
     let page2 = [("link", r#"<orgs?page=3>; rel="next""#)];
     let (hops, end) = run(
@@ -743,11 +773,20 @@ fn relative_page_next_links_and_ghes_prefix_collision() {
         ],
     );
     assert_eq!(hops.len(), 5);
-    assert_eq!(hops[3].url, "https://ghe.example/api/v3/user/orgs?page=2");
-    assert_eq!(hops[4].url, "https://ghe.example/api/v3/user/orgs?page=3");
+    assert_eq!(
+        hops[3].url,
+        "https://ghe.example/api/v3/user/memberships/orgs?page=2"
+    );
+    assert_eq!(
+        hops[4].url,
+        "https://ghe.example/api/v3/user/memberships/orgs?page=3"
+    );
     assert!(matches!(end, Done::Identity { .. }), "{end:?}");
 
-    let prefix_collision = [("link", r#"</api/v3evil/user/orgs?page=2>; rel="next""#)];
+    let prefix_collision = [(
+        "link",
+        r#"</api/v3evil/user/memberships/orgs?page=2>; rel="next""#,
+    )];
     let (_, end) = run(
         &l,
         vec![
@@ -800,7 +839,7 @@ fn cyclic_org_next_link_fails_closed_as_outage() {
     let l = login();
     let page2 = [(
         "link",
-        r#"<https://api.github.com/user/orgs?page=2>; rel="next""#,
+        r#"<https://api.github.com/user/memberships/orgs?page=2>; rel="next""#,
     )];
     let (hops, end) = run(
         &l,
@@ -817,14 +856,22 @@ fn cyclic_org_next_link_fails_closed_as_outage() {
 
 #[test]
 fn token_response_2xx_with_error_field_is_rejected() {
-    assert!(crate::parse_access_token(
-        r#"{"access_token":"gho_synthetic","token_type":"bearer","error":"bad_verification_code"}"#
-    )
-    .is_none());
-    assert!(crate::parse_access_token(
-        "access_token=gho_synthetic&token_type=bearer&error=bad_verification_code"
-    )
-    .is_none());
+    for body in [
+        r#"{"access_token":"gho_synthetic","token_type":"bearer","error":"bad_verification_code"}"#,
+        r#"{"error":"bad_verification_\u0063ode"}"#,
+        "access_token=gho_synthetic&token_type=bearer&error=bad_verification_code",
+        "token_type=mac&error=bad_verification_code",
+    ] {
+        let Err(TokenError::Provider(code)) = parse_access_token(body) else {
+            panic!("expected a provider refusal");
+        };
+        assert_eq!(error_text(&code), "bad_verification_code");
+        assert!(is_decline(&run(&login(), vec![reply(200, body)]).1));
+    }
+    assert!(matches!(
+        parse_access_token("{"),
+        Err(TokenError::Malformed)
+    ));
 }
 
 #[test]

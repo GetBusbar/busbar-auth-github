@@ -70,8 +70,8 @@ fn parse_org_groups(body: &str) -> Option<Vec<u64>> {
 }
 
 /// Whether `token` holds exactly `want`.
-fn holds(token: Option<SecureVec>, want: &str) -> bool {
-    token.is_some_and(|t| t.as_slice() == want.as_bytes())
+fn holds(token: Result<SecureVec, TokenError>, want: &str) -> bool {
+    token.is_ok_and(|t| t.as_slice() == want.as_bytes())
 }
 
 /// The principal the production decoders ([`parse_user`], [`parse_org_groups`]) and
@@ -107,7 +107,7 @@ fn cfg() -> GitHubConfig {
         token_base: default_web_base(),
         fetch_orgs: true,
         ca_cert_pem: None,
-        client_secret: None,
+        client_secret: SecretRef { n: 1 },
     }
 }
 
@@ -206,15 +206,15 @@ fn parse_access_token_reads_both_shapes_and_refuses_an_empty_or_missing_token() 
         parse_access_token(r#"{"access_token":"synthetic_json"}"#),
         "synthetic_json"
     ));
-    assert!(parse_access_token(r#"{"error":"bad_verification_code"}"#).is_none());
-    assert!(parse_access_token(r#"{"access_token":""}"#).is_none());
-    assert!(parse_access_token("access_token=&scope=read:org").is_none());
+    assert!(parse_access_token(r#"{"error":"bad_verification_code"}"#).is_err());
+    assert!(parse_access_token(r#"{"access_token":""}"#).is_err());
+    assert!(parse_access_token("access_token=&scope=read:org").is_err());
 }
 
 #[test]
 fn complete_login_after_userinfo_identifies() {
     let user = r#"{"login":"octocat","id":583231,"name":"The Octocat"}"#;
-    let orgs = r#"[{"login":"github","id":3},{"login":"octo-org","id":4}]"#;
+    let orgs = r#"[{"state":"active","organization":{"login":"github","id":3}},{"state":"active","organization":{"login":"octo-org","id":4}}]"#;
 
     let p = principal(user, Some(orgs)).expect("identifies");
     assert_eq!(p.id, "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:583231");
@@ -246,7 +246,7 @@ fn ghes_base_urls_config() {
         token_base: "https://ghe.corp.example".to_string(),
         fetch_orgs: true,
         ca_cert_pem: None,
-        client_secret: None,
+        client_secret: SecretRef { n: 1 },
     };
 
     let url = build_github_authorize_url(
@@ -272,16 +272,18 @@ fn ghes_base_urls_config() {
     assert_eq!(user_endpoint(&c), "https://ghe.corp.example/api/v3/user");
     assert_eq!(
         orgs_endpoint(&c),
-        "https://ghe.corp.example/api/v3/user/orgs?per_page=100"
+        "https://ghe.corp.example/api/v3/user/memberships/orgs?state=active&per_page=100"
     );
 }
 
 #[test]
 fn parse_org_groups_maps_valid_entries_and_refuses_foreign_entries() {
-    let groups = parse_org_groups(r#"[{"login":"a","id":5},{"login":"b","id":6}]"#);
+    let groups = parse_org_groups(
+        r#"[{"state":"active","organization":{"login":"a","id":5}},{"state":"active","organization":{"login":"b","id":6}}]"#,
+    );
     assert_eq!(groups, Some(vec![5, 6]));
     assert!(parse_org_groups(
-        r#"[{"login":"a","id":5},{"id":1},{"login":""},{"login":"b","id":6}]"#
+        r#"[{"state":"active","organization":{"login":"a","id":5}},{"state":"active","organization":{"id":1}},{"state":"active","organization":{"login":""}},{"state":"active","organization":{"login":"b","id":6}}]"#
     )
     .is_none());
 
@@ -305,7 +307,11 @@ fn identity_malformed_orgs_rejects_but_empty_array_identifies() {
         ["github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:1"]
     );
 
-    let p = principal(user, Some(r#"[{"login":"acme","id":1}]"#)).expect("identifies");
+    let p = principal(
+        user,
+        Some(r#"[{"state":"active","organization":{"login":"acme","id":1}}]"#),
+    )
+    .expect("identifies");
     assert_eq!(
         p.groups().collect::<Vec<_>>(),
         [
@@ -339,18 +345,24 @@ fn user_and_org_records_require_json_objects() {
 
     let mut groups = OrgIds::default();
     assert_eq!(
-        parse_org_groups_into(r#"[{"login":"seed-org","id":7}]"#, &mut groups),
+        parse_org_groups_into(
+            r#"[{"state":"active","organization":{"login":"seed-org","id":7}}]"#,
+            &mut groups
+        ),
         Some(())
     );
     assert_eq!(
-        parse_org_groups_into(r#"[{"login":"example-org","id":13}]"#, &mut groups),
+        parse_org_groups_into(
+            r#"[{"state":"active","organization":{"login":"example-org","id":13}}]"#,
+            &mut groups
+        ),
         Some(())
     );
     assert_eq!(groups.as_slice(), [7, 13]);
 
     let user = parse_user(r#"["sample",42,"Sample"]"#);
     let page = parse_org_groups_into(
-        r#"[{"login":"another-org","id":14},["sample-org",15]]"#,
+        r#"[{"state":"active","organization":{"login":"another-org","id":14}},["sample-org",15]]"#,
         &mut groups,
     );
     assert_eq!((user, page, groups.as_slice()), (None, None, &[7, 13][..]));
@@ -363,14 +375,14 @@ fn an_org_read_on_two_pages_is_one_grant() {
     let mut groups = OrgIds::default();
     assert_eq!(
         parse_org_groups_into(
-            r#"[{"login":"first-org","id":3},{"login":"moved-org","id":4}]"#,
+            r#"[{"state":"active","organization":{"login":"first-org","id":3}},{"state":"active","organization":{"login":"moved-org","id":4}}]"#,
             &mut groups,
         ),
         Some(())
     );
     assert_eq!(
         parse_org_groups_into(
-            r#"[{"login":"moved-org","id":4},{"login":"last-org","id":5},{"login":"last-org","id":5}]"#,
+            r#"[{"state":"active","organization":{"login":"moved-org","id":4}},{"state":"active","organization":{"login":"last-org","id":5}},{"state":"active","organization":{"login":"last-org","id":5}}]"#,
             &mut groups,
         ),
         Some(())
@@ -423,12 +435,11 @@ fn the_stable_numeric_id_distinguishes_two_accounts_sharing_one_handle() {
 
 #[test]
 fn an_orgs_array_with_an_embedded_access_token_pair_is_not_a_token_response() {
-    let poisoned =
-        r#"[{"login":"acme","id":1,"description":"x&access_token=synthetic_ATTACKER&y"}]"#;
-    assert!(parse_access_token(poisoned).is_none());
+    let poisoned = r#"[{"state":"active","organization":{"login":"acme","id":1,"description":"x&access_token=synthetic_ATTACKER&y"}}]"#;
+    assert!(parse_access_token(poisoned).is_err());
 
     let truncated = r#"[{"login":"acme","id":1,"description":"x&access_token=synthetic_ATTACKER&"#;
-    assert!(parse_access_token(truncated).is_none());
+    assert!(parse_access_token(truncated).is_err());
 }
 
 /// Form-encoded token values are percent- and plus-decoded.
@@ -446,10 +457,10 @@ fn parse_access_token_form_decodes_percent_and_plus() {
 
 #[test]
 fn next_link_reads_the_next_relation_only() {
-    let link = r#"<https://api.github.com/user/orgs?page=2>; rel="next", <https://api.github.com/user/orgs?page=5>; rel="last""#;
+    let link = r#"<https://api.github.com/user/memberships/orgs?page=2>; rel="next", <https://api.github.com/user/memberships/orgs?page=5>; rel="last""#;
     assert_eq!(
         next_link(link),
-        Some("https://api.github.com/user/orgs?page=2")
+        Some("https://api.github.com/user/memberships/orgs?page=2")
     );
     let last_first =
         r#"<https://a.example/p?page=1>; rel="prev", <https://a.example/p?page=3>; REL=next"#;
@@ -545,12 +556,17 @@ fn next_link_requires_a_link_value_delimiter() {
     }
 }
 
-/// A `/user/orgs` page holds at most the entries it asked for.
+/// A `/user/memberships/orgs` page holds at most the entries it asked for.
 #[test]
 fn an_org_page_holds_at_most_the_entries_it_asked_for() {
     let page = |n: usize| {
         let entries: Vec<String> = (0..n)
-            .map(|i| format!(r#"{{"login":"o{i}","id":{}}}"#, i + 1))
+            .map(|i| {
+                format!(
+                    r#"{{"state":"active","organization":{{"login":"o{i}","id":{}}}}}"#,
+                    i + 1
+                )
+            })
             .collect();
         format!("[{}]", entries.join(","))
     };
@@ -559,24 +575,24 @@ fn an_org_page_holds_at_most_the_entries_it_asked_for() {
         Some(ORGS_PER_PAGE)
     );
     assert_eq!(parse_org_groups(&page(ORGS_PER_PAGE + 1)), None);
-    assert!(orgs_endpoint(&cfg()).ends_with("/user/orgs?per_page=100"));
+    assert!(orgs_endpoint(&cfg()).ends_with("/user/memberships/orgs?state=active&per_page=100"));
 }
 
 #[test]
 fn immutable_identity_survives_rename_and_rejects_recycled_names() {
     let before = principal(
         r#"{"login":"alice","id":1001}"#,
-        Some(r#"[{"login":"acme","id":700}]"#),
+        Some(r#"[{"state":"active","organization":{"login":"acme","id":700}}]"#),
     )
     .unwrap();
     let renamed = principal(
         r#"{"login":"renamed","id":1001}"#,
-        Some(r#"[{"login":"new-org-name","id":700}]"#),
+        Some(r#"[{"state":"active","organization":{"login":"new-org-name","id":700}}]"#),
     )
     .unwrap();
     let recycled = principal(
         r#"{"login":"alice","id":90210}"#,
-        Some(r#"[{"login":"acme","id":701}]"#),
+        Some(r#"[{"state":"active","organization":{"login":"acme","id":701}}]"#),
     )
     .unwrap();
     assert_eq!(before.id, renamed.id);
@@ -627,15 +643,20 @@ fn immutable_ids_require_positive_u64_without_name_fallback() {
             "{id}"
         );
         assert!(
-            parse_org_groups(&format!(r#"[{{"login":"acme","id":{id}}}]"#)).is_none(),
+            parse_org_groups(&format!(
+                r#"[{{"state":"active","organization":{{"login":"acme","id":{id}}}}}]"#
+            ))
+            .is_none(),
             "{id}"
         );
     }
-    assert!(parse_org_groups(r#"[{"login":"acme"}]"#).is_none());
+    assert!(parse_org_groups(r#"[{"state":"active","organization":{"login":"acme"}}]"#).is_none());
     let user = parse_user(r#"{"login":"alice","id":18446744073709551615}"#).unwrap();
     assert_eq!(user.id, u64::MAX);
     assert_eq!(
-        parse_org_groups(r#"[{"login":"acme","id":18446744073709551615}]"#),
+        parse_org_groups(
+            r#"[{"state":"active","organization":{"login":"acme","id":18446744073709551615}}]"#
+        ),
         Some(vec![u64::MAX])
     );
 }
@@ -699,7 +720,7 @@ fn parse_access_token_guarded_json_preserves_escapes_and_rejects_ambiguous_field
         r#"{"access_token":"secret","unknown":"bad\q"}"#,
         r#"{"access_token":"secret"} trailing"#,
     ] {
-        assert!(parse_access_token(body).is_none());
+        assert!(parse_access_token(body).is_err());
     }
 }
 
@@ -782,8 +803,8 @@ fn identities_are_byte_for_byte_the_format_built_ones_in_one_allocation() {
 
 #[test]
 fn parse_access_token_rejects_non_bearer_form_token_type() {
-    assert!(parse_access_token("access_token=synthetic_tok&token_type=mac").is_none());
-    assert!(parse_access_token("token_type=mac&access_token=synthetic_tok").is_none());
+    assert!(parse_access_token("access_token=synthetic_tok&token_type=mac").is_err());
+    assert!(parse_access_token("token_type=mac&access_token=synthetic_tok").is_err());
     assert!(holds(
         parse_access_token("access_token=synthetic_tok&token_type=Bearer"),
         "synthetic_tok"
@@ -847,7 +868,7 @@ fn parse_access_token_decodes_form_parameter_names() {
         parse_access_token("access%5Ftoken=&access%5Ftoken=synthetic_second"),
         "synthetic_second"
     ));
-    assert!(parse_access_token("access_token=synthetic_tok&token%5Ftype=mac").is_none());
-    assert!(parse_access_token("access_token=synthetic_tok&token%5Ftype").is_none());
-    assert!(parse_access_token("access+token=synthetic_form").is_none());
+    assert!(parse_access_token("access_token=synthetic_tok&token%5Ftype=mac").is_err());
+    assert!(parse_access_token("access_token=synthetic_tok&token%5Ftype").is_err());
+    assert!(parse_access_token("access+token=synthetic_form").is_err());
 }
