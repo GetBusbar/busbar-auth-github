@@ -60,15 +60,8 @@ fn say(h: &impl HostExt, level: u32, text: &str) {
 impl Plugin for Github {
     const SCHEMA: &'static str = SETTINGS_SCHEMA;
 
-    fn open(cx: Ctx<'static>, config: &[u8]) -> Result<Self, Fail> {
+    fn open(_cx: Ctx<'static>, config: &[u8]) -> Result<Self, Fail> {
         let (cfg, domain) = settings::read(config)?;
-        if cfg.client_secret.is_none() {
-            say(
-                cx.services(),
-                level::WARN,
-                "opened without a client_secret; token exchanges omit it (check the OAuth App and secret reference if sign-in fails)",
-            );
-        }
         Ok(Github {
             login: GithubLogin { cfg, domain },
         })
@@ -77,7 +70,7 @@ impl Plugin for Github {
     fn check(_cx: Ctx<'static>, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
         let (cfg, _) = settings::read(config)?;
         // Every URL this config will FETCH, as the Need will state it. The authorize URL is a browser redirect,
-        // never fetched. Later `/user/orgs` pages are on the API's origin (`next_on_origin`).
+        // never fetched. Later `/user/memberships/orgs` pages are on the API's origin (`next_on_origin`).
         ends.fetch(&token_endpoint(&cfg), egress::DEFAULT);
         ends.fetch(&user_endpoint(&cfg), egress::DEFAULT);
         if cfg.fetch_orgs {
@@ -221,12 +214,15 @@ fn lossy(mut rest: &[u8]) -> SecureVec {
 }
 
 /// The token hop's form, encoded by the same URL codec directly into shared byte custody: its fields,
-/// then the client secret as `client_secret` when the instance has one. A hop with no form has no body.
-fn token_form(hop: &HopSpec, secret: Option<&[u8]>) -> Result<SecureVec, Fail> {
-    if hop.form.is_empty() {
-        return Ok(SecureVec::new());
+/// then the required client secret. The raw secret can be wiped before the FETCH.
+fn token_form(hop: &HopSpec, secret: &[u8]) -> Result<SecureVec, Fail> {
+    if secret.is_empty() {
+        return Err(Fail::failed_because(
+            failed::F_UNAVAILABLE,
+            "settings.client_secret: the secret is empty",
+        ));
     }
-    if secret.is_some_and(|secret| std::str::from_utf8(secret).is_err()) {
+    if std::str::from_utf8(secret).is_err() {
         return Err(Fail::failed_because(
             failed::F_UNAVAILABLE,
             "settings.client_secret: the secret is not UTF-8 text",
@@ -236,7 +232,7 @@ fn token_form(hop: &HopSpec, secret: Option<&[u8]>) -> Result<SecureVec, Fail> {
         .form
         .iter()
         .map(|(n, v)| (*n, v.as_slice()))
-        .chain(secret.map(|secret| ("client_secret", secret)));
+        .chain([("client_secret", secret)]);
     // Count the same encoder fragments written below, so custody reserves only the encoded form.
     let room = fields
         .clone()
@@ -432,9 +428,16 @@ impl Github {
         cx: Ctx<'static>,
         hop: &HopSpec,
         bearer: Option<&SecureVec>,
-        secret: Option<&[u8]>,
     ) -> Result<Answer, Fail> {
-        let body = token_form(hop, secret)?;
+        let body = if hop.form.is_empty() {
+            SecureVec::new()
+        } else {
+            let secret = cx
+                .need(SecretHandle(self.login.cfg.client_secret.n))
+                .await
+                .map_err(secret_failed)?;
+            token_form(hop, &secret)?
+        };
         if bearer.is_some_and(|token| !valid_bearer_token(token.as_slice())) {
             return Err(Fail::failed_because(
                 failed::F_UNAVAILABLE,
@@ -524,28 +527,13 @@ impl Github {
         loop {
             match login.advance(&mut flow, answer.take(), h.now_s()) {
                 Step::Done(done) => return ended(h, done, out),
-                Step::Send(hop) => {
-                    // The client secret is asked of custody for the one hop that carries it (the token
-                    // exchange, the hop with a form) and is wiped when that hop returns.
-                    let secret = match login.cfg.client_secret {
-                        Some(handle) if !hop.form.is_empty() => Some(
-                            cx.need(SecretHandle(handle.n))
-                                .await
-                                .map_err(secret_failed)?,
-                        ),
-                        _ => None,
-                    };
-                    let sent = self
-                        .send(cx, &hop, login.bearer(&flow), secret.as_deref())
-                        .await;
-                    match sent {
-                        Ok(a) => answer = Some(a),
-                        Err(fail) => {
-                            say(h, level::WARN, "the GitHub hop failed");
-                            return Err(fail);
-                        }
+                Step::Send(hop) => match self.send(cx, &hop, login.bearer(&flow)).await {
+                    Ok(a) => answer = Some(a),
+                    Err(fail) => {
+                        say(h, level::WARN, "the GitHub hop failed");
+                        return Err(fail);
                     }
-                }
+                },
             }
         }
     }

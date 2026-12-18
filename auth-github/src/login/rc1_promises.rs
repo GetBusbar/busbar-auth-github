@@ -14,7 +14,8 @@ const REDIRECT: &str = "https://busbar.example/auth/token";
 
 fn login() -> GithubLogin {
     let (cfg, domain) =
-        settings::read(br#"{"client_id":"Iv1.client"}"#).expect("the settings are read");
+        settings::read(br#"{"client_id":"Iv1.client","client_secret":{"$secret":1}}"#)
+            .expect("the settings are read");
     GithubLogin { cfg, domain }
 }
 
@@ -81,7 +82,7 @@ fn promise_github_signin_sends_the_developer_to_github_to_sign_in() {
 #[test]
 fn promise_github_signin_becomes_a_busbar_identity_for_the_developer() {
     let l = login();
-    let orgs = r#"[{"login":"acme","id":700}]"#;
+    let orgs = r#"[{"state":"active","organization":{"login":"acme","id":700}}]"#;
     let principal = identity(sign_in(
         &l,
         b"authcode",

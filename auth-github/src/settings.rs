@@ -68,7 +68,7 @@ fn canonical_web_base(key: &str, raw: &str) -> Result<String, Fail> {
 /// REFUSED R_CONFIG naming the field: not a JSON object, an unknown key, a wrong type, a missing or empty
 /// `client_id`, a scope that is no RFC 6749 scope token, `fetch_orgs` with no scope that reads orgs, a base
 /// that is not an http(s) URL with a host, an OAuth base with credentials, a query or a fragment, an
-/// `api_base` that is no identity domain, a handle that is 0.
+/// `api_base` that is no identity domain, a missing client secret or a handle that is 0.
 pub(crate) fn read(config: &[u8]) -> Result<(GitHubConfig, IdentityDomain), Fail> {
     let Object(cfg): Object<GitHubConfig> =
         sonic_rs::from_slice(config).map_err(|e| config_refusal(decoder_line(&e)))?;
@@ -88,7 +88,7 @@ pub(crate) fn read(config: &[u8]) -> Result<(GitHubConfig, IdentityDomain), Fail
             .any(|s| matches!(s.as_str(), "read:org" | "write:org" | "admin:org" | "user"))
     {
         return Err(config_refusal(
-            "settings.scopes: fetch_orgs reads /user/orgs, which needs the read:org scope (or write:org, admin:org, user): add it, or set fetch_orgs: false",
+            "settings.scopes: fetch_orgs reads /user/memberships/orgs, which needs the read:org scope (or write:org, admin:org, user): add it, or set fetch_orgs: false",
         ));
     }
     let api_url = parse_base("api_base", &cfg.api_base)?;
@@ -97,13 +97,13 @@ pub(crate) fn read(config: &[u8]) -> Result<(GitHubConfig, IdentityDomain), Fail
     if cfg.ca_cert_pem.is_some_and(|t| t.n == 0) {
         return Err(config_refusal("settings.ca_cert_pem: not a trust handle"));
     }
-    if cfg.client_secret.is_some_and(|s| s.n == 0) {
+    if cfg.client_secret.n == 0 {
         return Err(config_refusal(
             "settings.client_secret: not a secret handle",
         ));
     }
     let (api_base, domain) =
-        IdentityDomain::canonical_api_base(&cfg.api_base, &api_url).ok_or_else(|| {
+        IdentityDomain::canonical_api_base(&api_url).ok_or_else(|| {
             config_refusal(
                 "settings.api_base: invalid identity domain (no credentials, query, fragment or whitespace)",
             )

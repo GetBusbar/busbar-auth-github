@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The operator's trust handle (`ca_cert_pem`) rides every FETCH hop of a sign-in: the token exchange, `/user`, and
-//! each `/user/orgs` page. Core reads the handle out of each NEED record, so a hop that dropped it would silently
+//! each `/user/memberships/orgs` page. Core reads the handle out of each NEED record, so a hop that dropped it would silently
 //! fall back to the default roots (the GHES operator's private CA would stop being the only trust anchor). The
 //! NEED records core receives are captured and their `trust` field read byte for byte.
 
@@ -14,14 +14,14 @@ use busbar_plugin_sdk::records::{Reply, Writer};
 use golden::{need_res, AuthCall};
 
 const CALLBACK: &str = "https://app.example/auth/callback";
-const GHES: &[u8] = br#"{"client_id":"cid","api_base":"https://ghe.example/api/v3","authorize_base":"https://ghe.example","token_base":"https://ghe.example","ca_cert_pem":{"$trust":2}}"#;
-const BARE: &[u8] = br#"{"client_id":"cid"}"#;
+const GHES: &[u8] = br#"{"client_id":"cid","client_secret":{"$secret":1},"api_base":"https://ghe.example/api/v3","authorize_base":"https://ghe.example","token_base":"https://ghe.example","ca_cert_pem":{"$trust":2}}"#;
+const BARE: &[u8] = br#"{"client_id":"cid","client_secret":{"$secret":1}}"#;
 const TOKEN: &str = r#"{"access_token":"test-access-0001","token_type":"bearer"}"#;
 const USER: &str = r#"{"id":42,"login":"octocat","name":"The Octocat"}"#;
-const ORGS: &str = r#"[{"id":7,"login":"acme"}]"#;
-const PAGE2: &str = r#"[{"id":9,"login":"beta"}]"#;
-const GHES_NEXT: &str = r#"<https://ghe.example/api/v3/user/orgs?page=2>; rel="next""#;
-const BARE_NEXT: &str = r#"<https://api.github.com/user/orgs?page=2>; rel="next""#;
+const ORGS: &str = r#"[{"state":"active","organization":{"id":7,"login":"acme"}}]"#;
+const PAGE2: &str = r#"[{"state":"active","organization":{"id":9,"login":"beta"}}]"#;
+const GHES_NEXT: &str = r#"<https://ghe.example/api/v3/user/memberships/orgs?page=2>; rel="next""#;
+const BARE_NEXT: &str = r#"<https://api.github.com/user/memberships/orgs?page=2>; rel="next""#;
 /// `NeedRec`: op u32, flags u32, a u64, b u64, secret u32, trust u32, lens [u32; 4], after the 8-byte record head.
 const HEAD: usize = 8;
 const TRUST_AT: usize = HEAD + 28;
@@ -68,6 +68,7 @@ fn answers(next: &str) -> Vec<Vec<u8>> {
         need_res(op::FETCH, 0, 200, body.as_bytes(), headers)
     };
     vec![
+        need_res(op::SECRET, 0, 0, b"shh", &[]),
         ok(TOKEN, &[]),
         ok(USER, &[]),
         ok(ORGS, &[("link", next.as_bytes())]),

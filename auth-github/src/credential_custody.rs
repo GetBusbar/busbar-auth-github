@@ -51,7 +51,7 @@ fn json_token_corpus_preserves_the_previous_typed_decoder() {
         ));
     }
     for body in corpus {
-        let got = parse_access_token(&body);
+        let got = parse_access_token(&body).ok();
         let expected = previous(&body);
         assert_eq!(
             got.as_ref().map(SecureVec::as_slice),

@@ -3,10 +3,9 @@
 
 //! The plugin's wire, byte for byte: the golden transcript (`wire_golden.txt`) of every crossing core makes into this
 //! image (describe, check, open, every login step with its FETCH and SECRET NEEDs: BEGIN, COMPLETE, each refusal,
-//! decline and outage) was recorded from CI job 284367 at d4becc4df66a519e6c8011a157efaf618cf55ce3, after the
-//! scope, secret-response and entry-guard fixture corrections. The image must answer
-//! exactly it. A changed byte fails here with the transcript. The recorder's host draws 0x5a for every random byte,
-//! so the PKCE verifier and the STATE are fixed.
+//! decline and outage) is based on CI job 284367 at d4becc4df66a519e6c8011a157efaf618cf55ce3,
+//! updated for required client secrets and active organization memberships. A changed byte fails here
+//! with the transcript. The recorder's host draws 0x5a for every random byte, so PKCE and STATE are fixed.
 
 mod golden;
 
@@ -72,20 +71,20 @@ fn script(answers: Vec<Vec<u8>>) -> impl FnMut(&[u8]) -> Vec<u8> {
 const TOKEN: &str =
     r#"{"access_token":"test-access-0001","token_type":"bearer","scope":"read:org"}"#;
 const USER: &str = r#"{"id":42,"login":"octocat","name":"The Octocat"}"#;
-const ORGS: &str = r#"[{"id":7,"login":"acme"},{"id":9,"login":"beta"}]"#;
+const ORGS: &str = r#"[{"state":"active","organization":{"id":7,"login":"acme"}},{"state":"active","organization":{"id":9,"login":"beta"}}]"#;
 
 #[test]
 fn the_wire_is_the_recorded_golden() {
     let plugin = &busbar_auth_github::PLUGIN;
     const SECRET_CFG: &[u8] =
         br#"{"client_id":"cid","client_secret":{"$secret":1},"scopes":["read:user","read:org"]}"#;
-    const BARE: &[u8] = br#"{"client_id":"cid"}"#;
+    const DEFAULT_CFG: &[u8] = br#"{"client_id":"cid","client_secret":{"$secret":1}}"#;
     const NO_ORGS: &[u8] =
         br#"{"client_id":"cid","fetch_orgs":false,"client_secret":{"$secret":1}}"#;
-    const GHES: &[u8] = br#"{"client_id":"cid","api_base":"https://ghe.example/api/v3","authorize_base":"https://ghe.example","token_base":"https://ghe.example","ca_cert_pem":{"$trust":2}}"#;
+    const GHES: &[u8] = br#"{"client_id":"cid","client_secret":{"$secret":1},"api_base":"https://ghe.example/api/v3","authorize_base":"https://ghe.example","token_base":"https://ghe.example","ca_cert_pem":{"$trust":2}}"#;
     let state = state();
     let ok = Some("code=abc123&state=state-key-1");
-    let link = "<https://api.github.com/user/orgs?page=2>; rel=\"next\"".to_string();
+    let link = "<https://api.github.com/user/memberships/orgs?page=2>; rel=\"next\"".to_string();
     let mut wire = golden::auth(
         plugin,
         SECRET_CFG,
@@ -124,13 +123,18 @@ fn the_wire_is_the_recorded_golden() {
     // A second org page.
     wire += &golden::auth(
         plugin,
-        BARE,
+        DEFAULT_CFG,
         &[complete(ok, Some(&state))],
         script(vec![
+            secret("shh"),
             fetch(200, TOKEN, &[]),
             fetch(200, USER, &[]),
             fetch(200, ORGS, &[("link", link.as_bytes())]),
-            fetch(200, r#"[{"id":11,"login":"gamma"}]"#, &[]),
+            fetch(
+                200,
+                r#"[{"state":"active","organization":{"id":11,"login":"gamma"}}]"#,
+                &[],
+            ),
         ]),
     );
     wire += &golden::auth(
@@ -148,13 +152,14 @@ fn the_wire_is_the_recorded_golden() {
         GHES,
         &[begin(None, false, true), complete(ok, Some(&state))],
         script(vec![
+            secret("shh"),
             fetch(200, TOKEN, &[]),
             fetch(200, USER, &[]),
             fetch(200, ORGS, &[]),
         ]),
     );
     // Declines and outages at each hop.
-    for answers in [
+    for mut answers in [
         vec![fetch(401, r#"{"error":"bad_verification_code"}"#, &[])],
         vec![fetch(200, r#"{"error":"bad_verification_code"}"#, &[])],
         vec![fetch(503, "down", &[("retry-after", b"30")])],
@@ -174,7 +179,13 @@ fn the_wire_is_the_recorded_golden() {
         vec![need_res(op::FETCH, need_status::DENIED, 0, b"", &[])],
         vec![need_res(op::FETCH, need_status::LIMIT, 0, b"", &[])],
     ] {
-        wire += &golden::auth(plugin, BARE, &[complete(ok, Some(&state))], script(answers));
+        answers.insert(0, secret("shh"));
+        wire += &golden::auth(
+            plugin,
+            DEFAULT_CFG,
+            &[complete(ok, Some(&state))],
+            script(answers),
+        );
     }
     wire += &golden::auth(
         plugin,
@@ -190,9 +201,9 @@ fn the_wire_is_the_recorded_golden() {
     );
     for refused in [
         br#"{}"#.as_slice(),
-        br#"{"client_id":"cid","extra":1}"#,
-        br#"{"client_id":"cid","api_base":"http://plain.example"}"#,
-        br#"{"client_id":""}"#,
+        br#"{"client_id":"cid","client_secret":{"$secret":1},"extra":1}"#,
+        br#"{"client_id":"cid","client_secret":{"$secret":1},"api_base":"http://plain.example"}"#,
+        br#"{"client_id":"","client_secret":{"$secret":1}}"#,
         br#"[]"#,
     ] {
         wire += &golden::auth(plugin, refused, &[], |_| Vec::new());

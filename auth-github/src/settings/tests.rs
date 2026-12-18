@@ -18,10 +18,16 @@ fn check(settings: &Value, accepted: bool) {
     assert_eq!(read(&bytes).is_ok(), accepted, "reader: {settings}");
 }
 
+fn minimal() -> Value {
+    json!({"client_id": "client", "client_secret": {"$secret": 1}})
+}
+
 #[test]
 fn the_schema_and_the_reader_agree() {
-    let minimal = json!({"client_id": "client"});
+    let minimal = minimal();
     check(&minimal, true);
+    check(&json!({"client_id": "client"}), false);
+    check(&json!({"client_secret": {"$secret": 1}}), false);
     check(&json!({}), false);
     check(&json!([]), false);
     for (key, value, accepted) in [
@@ -42,6 +48,8 @@ fn the_schema_and_the_reader_agree() {
         ("client_secret", json!({"$secret": 1}), true),
         ("client_secret", json!({"$secret": 0}), false),
         ("client_secret", json!("secret"), false),
+        ("client_secret", Value::Null, false),
+        ("client_secret", json!([1]), false),
         ("unknown", Value::Null, false),
     ] {
         let mut settings = minimal.clone();
@@ -52,7 +60,7 @@ fn the_schema_and_the_reader_agree() {
     login_only["fetch_orgs"] = json!(false);
     login_only["scopes"] = json!([]);
     check(&login_only, true);
-    let (cfg, _) = read(br#"{"client_id":"client"}"#).expect("minimal reads");
+    let (cfg, _) = read(&serde_json::to_vec(&minimal).unwrap()).expect("minimal reads");
     let schema: Value = serde_json::from_str(SCHEMA).expect("schema JSON");
     let props = &schema["properties"];
     assert_eq!(props["scopes"]["default"], json!(cfg.scopes));
@@ -74,20 +82,39 @@ fn the_schema_and_the_reader_agree_on_scope_tokens() {
         ("read\\user", false),
         ("réad", false),
     ] {
-        check(
-            &json!({"client_id": "client", "fetch_orgs": false, "scopes": [scope]}),
-            accepted,
-        );
+        let mut settings = minimal();
+        settings["fetch_orgs"] = json!(false);
+        settings["scopes"] = json!([scope]);
+        check(&settings, accepted);
     }
 }
 
 #[test]
-fn the_schema_and_the_reader_accept_uppercase_https_bases() {
+fn schema_and_reader_agree_on_base_authority_and_port() {
     for key in ["api_base", "authorize_base", "token_base"] {
-        check(
-            &json!({"client_id": "client", (key): "HTTPS://example.com"}),
-            true,
-        );
+        for (base, accepted) in [
+            ("HTTPS://example.com", true),
+            ("http://localhost:0", true),
+            ("https://ghe.example:65535/api/v3", true),
+            ("https://ghe.example:000443", true),
+            ("https://[::1]:8443", true),
+            ("https://[::1]:65536", false),
+            ("https://ghe.example:65536", false),
+            ("https://ghe.example:99999/path", false),
+            ("https://ghe.example:abc", false),
+            ("https://ghe.example:", false),
+            ("https://@ghe.example", false),
+            ("https:///ghe.example", false),
+            ("https:ghe.example/path://other", false),
+            (" https://ghe.example", false),
+            ("\thttps://ghe.example", false),
+            ("https://ghe.example/with space", false),
+            ("https://ghe.example\\path", false),
+        ] {
+            let mut settings = minimal();
+            settings[key] = json!(base);
+            check(&settings, accepted);
+        }
     }
 }
 
@@ -101,10 +128,9 @@ fn the_schema_and_the_reader_agree_on_handle_bounds() {
             (u64::from(u32::MAX), true),
             (u64::from(u32::MAX) + 1, false),
         ] {
-            check(
-                &json!({"client_id": "client", (key): {(marker): handle}}),
-                accepted,
-            );
+            let mut settings = minimal();
+            settings[key] = json!({(marker): handle});
+            check(&settings, accepted);
         }
     }
 }
@@ -116,7 +142,8 @@ fn an_api_base_that_is_no_identity_domain_is_refused() {
         "https://api.github.com?x=1",
         "https://api.github.com#fragment",
     ] {
-        let settings = json!({"client_id": "client", "api_base": base});
+        let mut settings = minimal();
+        settings["api_base"] = json!(base);
         let bytes = serde_json::to_vec(&settings).expect("settings JSON");
         assert!(read(&bytes).is_err(), "{base}");
     }
@@ -132,7 +159,7 @@ fn oauth_bases_allow_paths_and_reject_credentials_queries_and_fragments() {
             ("https://u:p@ghe.example", false),
             ("https://u@ghe.example/enterprise", false),
         ] {
-            let mut settings = json!({"client_id": "client"});
+            let mut settings = minimal();
             settings[key] = json!(base);
             check(&settings, accepted);
         }
@@ -140,7 +167,7 @@ fn oauth_bases_allow_paths_and_reject_credentials_queries_and_fragments() {
             "https://svc:hunter2@ghe.example",
             "https://svc@ghe.example/enterprise",
         ] {
-            let mut settings = json!({"client_id": "client"});
+            let mut settings = minimal();
             settings[key] = json!(bad);
             check(&settings, false);
             let bytes = serde_json::to_vec(&settings).expect("settings JSON");
@@ -162,7 +189,8 @@ fn the_schema_declares_the_principal_format() {
 
 #[test]
 fn a_refusal_names_a_key_and_never_echoes_a_value() {
-    let err = read(br#"{"client_id":"c","scopes":"swordfish"}"#).expect_err("refused");
+    let err = read(br#"{"client_id":"c","client_secret":{"$secret":1},"scopes":"swordfish"}"#)
+        .expect_err("refused");
     assert!(!format!("{err:?}").contains("swordfish"));
 }
 
@@ -191,7 +219,9 @@ fn decoder_line_names_only_fields_reported_by_the_decoder() {
 fn schema_and_reader_reject_hostless_bases() {
     for key in ["api_base", "authorize_base", "token_base"] {
         for base in ["https://", "http://", "https:///", "https://:443"] {
-            check(&json!({"client_id": "client", (key): base}), false);
+            let mut settings = minimal();
+            settings[key] = json!(base);
+            check(&settings, false);
         }
     }
 }
@@ -207,6 +237,8 @@ fn schema_and_reader_reject_api_base_with_credentials_query_fragment_or_whitespa
         "https://api.github.com/\t",
         "https://api.github.com/\n",
     ] {
-        check(&json!({"client_id": "client", "api_base": base}), false);
+        let mut settings = minimal();
+        settings["api_base"] = json!(base);
+        check(&settings, false);
     }
 }

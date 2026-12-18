@@ -4,7 +4,7 @@
 //! **GitHub-OAuth login module** for busbar: a login-capable auth PLUGIN (kind auth, REDIRECT login) that
 //! establishes identity from a GitHub sign-in. Unlike the OIDC module, GitHub issues an OPAQUE access token
 //! and NO `id_token` JWT, so there is nothing to verify offline against a JWKS: identity comes from GitHub's
-//! REST API (`/user`, `/user/orgs`).
+//! REST API (`/user`, `/user/memberships/orgs`).
 //!
 //! ## The hop sequence
 //!
@@ -15,9 +15,9 @@
 //!    `.../login/oauth/access_token`, its `client_secret` field the secret the config's `/client_secret`
 //!    handle names.
 //! 3. The token response → `GET .../user`, bearer-authenticated.
-//! 4. The `/user` response → `GET .../user/orgs`. When `fetch_orgs = false`, the login
+//! 4. The `/user` response → `GET .../user/memberships/orgs`. When `fetch_orgs = false`, the login
 //!    finishes here with the user subject and grant.
-//! 5. The `/user/orgs` response → the user subject and grant plus provider-scoped numeric
+//! 5. The `/user/memberships/orgs` response → the user subject and grant plus provider-scoped numeric
 //!    organization grants.
 //!
 //! The module asserts IDENTITY only; busbar's `auth.role_bindings.github:` resolves those groups to policy
@@ -111,7 +111,7 @@ pub(crate) struct GitHubConfig {
     /// Web base for the **token** endpoint, e.g. `https://github.com`; for GHES `https://<ghes-host>`.
     #[serde(default = "default_web_base")]
     pub token_base: String,
-    /// Whether to chain `/user/orgs` and populate immutable organization grants. Default `true`.
+    /// Whether to chain `/user/memberships/orgs` and populate immutable organization grants. Default `true`.
     /// `false` skips the organization membership lookup and returns the user subject and grant
     /// from `/user`.
     #[serde(default = "default_true")]
@@ -121,9 +121,8 @@ pub(crate) struct GitHubConfig {
     #[serde(default, deserialize_with = "optional_object")]
     pub ca_cert_pem: Option<TrustRef>,
     /// Secret handle bound from the OAuth client secret reference in `settings.client_secret`.
-    /// If omitted, the token exchange omits the field.
-    #[serde(default, deserialize_with = "optional_object")]
-    pub client_secret: Option<SecretRef>,
+    #[serde(deserialize_with = "required_object")]
+    pub client_secret: SecretRef,
 }
 
 /// One GitHub hop as the step machine describes it: method, absolute URL, the form fields and the public
@@ -147,7 +146,7 @@ pub(crate) const TOKEN_PATH: &str = "/login/oauth/access_token";
 /// The profile path.
 pub(crate) const USER_PATH: &str = "/user";
 /// The organization listing path.
-pub(crate) const ORGS_PATH: &str = "/user/orgs";
+pub(crate) const ORGS_PATH: &str = "/user/memberships/orgs";
 
 /// The token endpoint URL (`{token_base}/login/oauth/access_token`).
 pub(crate) fn token_endpoint(cfg: &GitHubConfig) -> String {
@@ -157,7 +156,7 @@ pub(crate) fn token_endpoint(cfg: &GitHubConfig) -> String {
 pub(crate) fn user_endpoint(cfg: &GitHubConfig) -> String {
     [cfg.api_base.trim_end_matches('/'), USER_PATH].concat()
 }
-/// The `/user/orgs` endpoint URL (`{api_base}/user/orgs?per_page=100`): its first page. GitHub
+/// First page of active memberships for OAuth App and GitHub App user tokens. GitHub
 /// paginates this list (30 entries a page by default; `per_page=100` is its most). The login follows
 /// each page's `Link: rel="next"` ([`busbar_plugin_sdk::http1::link_with_rel`]) on the API's origin, up to
 /// [`login::MAX_ORG_PAGES`] pages, each subject to the reply byte cap and to [`ORGS_PER_PAGE`]
@@ -170,12 +169,12 @@ pub(crate) fn orgs_endpoint(cfg: &GitHubConfig) -> String {
     [
         cfg.api_base.trim_end_matches('/'),
         ORGS_PATH,
-        "?per_page=100",
+        "?state=active&per_page=100",
     ]
     .concat()
 }
 
-/// The org entries one `/user/orgs` page is asked for (`per_page`, GitHub's most). A page that
+/// The org entries one `/user/memberships/orgs` page is asked for (`per_page`, GitHub's most). A page that
 /// carries more is no answer GitHub gives to that request: [`parse_org_groups_into`] refuses it, which
 /// bounds the groups one login can assert at [`login::MAX_ORG_PAGES`] pages of this many.
 pub(crate) const ORGS_PER_PAGE: usize = 100;
@@ -277,8 +276,7 @@ pub(crate) fn build_github_authorize_url<'a>(
 }
 
 /// Build the token-exchange hop: `POST` to the token endpoint with `client_id`, `code`, `redirect_uri`, and
-/// the PKCE `code_verifier` (the plugin's, read back from STATE). The driver writes the client secret after them, as `client_secret`
-/// (or leaves it out when the instance has none).
+/// the PKCE `code_verifier` read back from STATE. The driver appends the required `client_secret`.
 ///
 /// GitHub's token endpoint answers `application/x-www-form-urlencoded` UNLESS the request sends
 /// `Accept: application/json`, which this hop sends. [`parse_access_token`] still reads BOTH shapes,
@@ -311,7 +309,7 @@ pub(crate) const REST_HEADERS: &[(&str, &str)] = &[
     ("accept", "application/vnd.github+json"),
 ];
 
-/// The GET hop of an authenticated GitHub REST read (`/user`, a `/user/orgs` page) at `url`, with
+/// The GET hop of an authenticated GitHub REST read (`/user`, a `/user/memberships/orgs` page) at `url`, with
 /// [`REST_HEADERS`]; the bearer is written in when it is sent.
 pub(crate) fn rest_get(url: String) -> HopSpec {
     HopSpec {
@@ -335,7 +333,7 @@ pub(crate) struct GhUser {
     pub name: Option<String>,
 }
 
-/// The two members of a token reply the token read takes (its `error` is read by `login::github_error`).
+/// Borrow all three fields from the same guarded JSON decode.
 #[derive(Deserialize)]
 struct TokenWire<'a> {
     #[serde(borrow)]
@@ -346,40 +344,44 @@ struct TokenWire<'a> {
     error: Option<&'a str>,
 }
 
-/// Parse the access token out of a token-endpoint response body, accepting BOTH the JSON shape
-/// (`{"access_token": "..."}`) and the `application/x-www-form-urlencoded` shape
-/// (`access_token=...&scope=...&token_type=bearer`) GitHub returns without an `Accept: application/json`
-/// header. The token is moved into a wiping holder as it is read. Returns `None` when absent, which covers
-/// GitHub's fail-CLOSED case where the token endpoint answers `HTTP 200` with an `{"error": "..."}`
-/// body (a bad/expired code), so a missing token is never a success with an empty token. A JSON
-/// array (the `/user/orgs` shape) is never a token response, so its text can never reach the form
-/// branch.
-///
-/// A `token_type` other than `bearer` (ASCII case-insensitive) is a token this plugin does not
-/// understand and so never presents (RFC 6749 §7.1): `None`. An absent `token_type` keeps GitHub's
-/// bearer meaning.
-pub(crate) fn parse_access_token(body: &str) -> Option<SecureVec> {
+/// The reason a successful HTTP response supplied no usable token.
+pub(crate) enum TokenError {
+    /// A provider error, including GitHub's HTTP 200 refusals.
+    Provider(SecureVec),
+    /// Missing or malformed token, or an unsupported token type.
+    Malformed,
+}
+
+/// Decode a JSON or form reply once. An explicit provider error takes precedence over a token.
+/// JSON arrays cannot fall through to form decoding. Token and error bytes stay in wiping custody.
+pub(crate) fn parse_access_token(body: &str) -> Result<SecureVec, TokenError> {
+    use TokenError::{Malformed, Provider};
+
     let trimmed = body.trim();
     if trimmed.starts_with('[') {
-        return None;
+        return Err(Malformed);
     }
     if trimmed.starts_with('{') {
         let mut decoded = SecureVec::zeroed(trimmed.len());
-        let wire: TokenWire<'_> =
-            sonic_rs::from_slice_borrowed(trimmed.as_bytes(), &mut decoded).ok()?;
-        if wire.error.is_some()
-            || wire
-                .token_type
-                .is_some_and(|t| !t.eq_ignore_ascii_case("bearer"))
+        let wire: TokenWire<'_> = sonic_rs::from_slice_borrowed(trimmed.as_bytes(), &mut decoded)
+            .map_err(|_| Malformed)?;
+        if let Some(error) = wire.error {
+            return Err(Provider(SecureVec::from(error.as_bytes())));
+        }
+        if wire
+            .token_type
+            .is_some_and(|t| !t.eq_ignore_ascii_case("bearer"))
         {
-            return None;
+            return Err(Malformed);
         }
         return wire
             .access_token
             .filter(|t| !t.is_empty())
-            .map(|token| SecureVec::from(token.as_bytes()));
+            .map(|token| SecureVec::from(token.as_bytes()))
+            .ok_or(Malformed);
     }
     let mut token = None;
+    let mut bearer = true;
     for pair in trimmed.split('&') {
         if pair.is_empty() {
             continue;
@@ -404,13 +406,16 @@ pub(crate) fn parse_access_token(body: &str) -> Option<SecureVec> {
                     .as_slice()
                     .eq_ignore_ascii_case(b"bearer") =>
             {
-                return None;
+                // A later provider error still determines the refusal.
+                bearer = false;
             }
-            b"error" if !val.is_empty() => return None,
+            b"error" if !val.is_empty() => {
+                return Err(Provider(codec::percent_decode_lossy(val.as_bytes(), true)));
+            }
             _ => {}
         }
     }
-    token
+    token.filter(|_| bearer).ok_or(Malformed)
 }
 
 /// Validate the raw credential using the RFC 6750 §2.1 `b64token` grammar.
@@ -468,6 +473,14 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 
         deserializer.deserialize_map(ObjectVisitor(PhantomData))
     }
+}
+
+fn required_object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Object::<T>::deserialize(deserializer).map(|Object(value)| value)
 }
 
 fn optional_object<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -562,6 +575,19 @@ const MAX_IDENTITY_FRAME: usize =
     IDENTITY_PREFIX.len() + USER_IDENTITY_KIND.len() + u64::MAX.ilog10() as usize + 1;
 
 fn parse_http_base(raw: &str) -> Option<url::Url> {
+    // Reject syntax the URL parser would silently trim or repair before checking the host and port.
+    if raw
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return None;
+    }
+    let (_, rest) = raw.split_once(':')?;
+    let rest = rest.strip_prefix("//")?;
+    let authority = rest.split('/').next()?;
+    if authority.is_empty() || authority.contains('@') || authority.ends_with(':') {
+        return None;
+    }
     url::Url::parse(raw)
         .ok()
         .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
@@ -576,14 +602,13 @@ impl IdentityDomain {
     #[cfg(test)]
     fn from_api_base(raw: &str) -> Option<Self> {
         let url = parse_http_base(raw)?;
-        Self::canonical_api_base(raw, &url).map(|(_, domain)| domain)
+        Self::canonical_api_base(&url).map(|(_, domain)| domain)
     }
 
     /// Derive the endpoint base and namespace from the same canonical HTTP(S) URL.
-    fn canonical_api_base<'a>(raw: &str, url: &'a url::Url) -> Option<(&'a str, Self)> {
+    fn canonical_api_base(url: &url::Url) -> Option<(&str, Self)> {
         use base64::Engine;
-        if raw.chars().any(|c| c.is_control() || c.is_whitespace())
-            || !url.username().is_empty()
+        if !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
             || url.fragment().is_some()
@@ -629,7 +654,14 @@ fn digits(n: u64) -> usize {
     n.checked_ilog10().map_or(1, |d| d as usize + 1)
 }
 
-/// One `/user/orgs` entry, each member as whatever JSON value the reply carried.
+/// Only an active membership can confer a grant, even if a subsequent page loses the filter.
+#[derive(Deserialize)]
+struct MembershipWire {
+    state: String,
+    organization: Object<OrgWire>,
+}
+
+/// The nested organization, with the immutable ID and display login.
 #[derive(Deserialize)]
 struct OrgWire {
     login: Option<sonic_rs::Value>,
@@ -650,7 +682,7 @@ impl OrgWire {
     }
 }
 
-/// One `/user/orgs` page's ids, staged on the stack. Each entry is judged as the decoder reaches it, so a
+/// One `/user/memberships/orgs` page's ids, staged on the stack. Each entry is judged as the decoder reaches it, so a
 /// malformed entry or one past [`ORGS_PER_PAGE`] stops the decode before the rest is materialised.
 struct OrgPage {
     ids: [u64; ORGS_PER_PAGE],
@@ -673,7 +705,13 @@ impl<'de> Deserialize<'de> for OrgPage {
                     ids: [0; ORGS_PER_PAGE],
                     len: 0,
                 };
-                while let Some(Object(org)) = seq.next_element::<Object<OrgWire>>()? {
+                while let Some(Object(membership)) = seq.next_element::<Object<MembershipWire>>()? {
+                    if membership.state != "active" {
+                        return Err(A::Error::custom(
+                            "expected an active organization membership",
+                        ));
+                    }
+                    let Object(org) = membership.organization;
                     let slot = page
                         .ids
                         .get_mut(page.len)

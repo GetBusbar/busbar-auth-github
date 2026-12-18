@@ -60,7 +60,8 @@ fn a_fetch_limit_is_an_unavailable_failure() {
 }
 
 fn hop(code: &str, verifier: &str) -> HopSpec {
-    let (cfg, _) = settings::read(br#"{"client_id":"client"}"#).expect("settings");
+    let (cfg, _) = settings::read(br#"{"client_id":"client","client_secret":{"$secret":1}}"#)
+        .expect("settings");
     crate::build_token_exchange(
         &cfg,
         SecureVec::from(code.as_bytes()),
@@ -72,9 +73,9 @@ fn hop(code: &str, verifier: &str) -> HopSpec {
 #[test]
 fn token_form_is_guarded_and_matches_the_existing_url_encoder() {
     let large = "a +%".repeat(4096);
-    for value in ["plain", "a +%&=\r\n", "雪☃", "", large.as_str()] {
+    for value in ["plain", "a +%&=\r\n", "雪☃", large.as_str()] {
         let hop = hop(value, value);
-        let body: SecureVec = token_form(&hop, Some(value.as_bytes())).expect("form");
+        let body: SecureVec = token_form(&hop, value.as_bytes()).expect("form");
         let mut expected = url::form_urlencoded::Serializer::new(String::new());
         expected.append_pair("client_id", "client");
         expected.append_pair("code", value);
@@ -91,18 +92,17 @@ fn token_form_is_guarded_and_matches_the_existing_url_encoder() {
 #[test]
 fn invalid_client_secret_fails_without_changing_the_hop() {
     let hop = hop("callback-code", "pkce-verifier");
-    let fail = token_form(&hop, Some(&[0xff])).expect_err("client secret is not UTF-8");
-    assert_eq!(fail.status(), Status::FAILED);
-    assert_eq!(fail.code(), failed::F_UNAVAILABLE);
-    let body = token_form(&hop, None).expect("form without secret");
+    for secret in [&[0xff][..], &[]] {
+        let fail = token_form(&hop, secret).expect_err("a nonempty UTF-8 secret is required");
+        assert_eq!(fail.status(), Status::FAILED);
+        assert_eq!(fail.code(), failed::F_UNAVAILABLE);
+    }
+    let body = token_form(&hop, b"bound").expect("valid client secret");
     assert!(body
         .as_slice()
         .windows(b"code=callback-code".len())
         .any(|v| v == b"code=callback-code"));
-    assert!(!body
-        .as_slice()
-        .windows(b"client_secret".len())
-        .any(|v| v == b"client_secret"));
+    assert!(body.as_slice().ends_with(b"&client_secret=bound"));
 }
 
 #[test]
@@ -150,9 +150,9 @@ fn hop_fields_are_held_in_the_shared_secure_owner() {
 
 #[test]
 fn token_form_reserves_only_the_encoded_credentials() {
-    for value in ["plain", "a +%&=\r\n", "雪☃", ""] {
+    for value in ["plain", "a +%&=\r\n", "雪☃"] {
         let hop = hop(value, value);
-        let body = token_form(&hop, Some(value.as_bytes())).expect("form");
+        let body = token_form(&hop, value.as_bytes()).expect("form");
         assert_eq!(
             body.capacity(),
             body.len(),
@@ -270,7 +270,7 @@ mod complete_entry {
             entry::guard_fixed(SLOT, ENTRY_OPEN, &mut block, |lease: &mut OutLease<'_>| {
                 match image.open::<aw::Marker>(
                     &HOST,
-                    br#"{"client_id":"client"}"#.to_vec(),
+                    br#"{"client_id":"client","client_secret":{"$secret":1}}"#.to_vec(),
                     0,
                     lease,
                 ) {

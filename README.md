@@ -31,7 +31,7 @@ manifests with their signature status (it does not open the plugin); check a con
 
 GitHub OAuth issues an **opaque** access token and **no `id_token` JWT**, so the OIDC/JWKS verify
 path does not apply: there is nothing to verify offline. Identity comes from GitHub's REST API
-(`/user`, `/user/orgs`). The plugin drives the token exchange and the REST requests through the
+(`/user`, `/user/memberships/orgs`). The plugin drives the token exchange and the REST requests through the
 SDK's FETCH operation, so core's connector applies egress and transport-policy checks on every hop
 and TLS on HTTPS hops. Without an instance CA override, the server is verified under the
 destination's outbound trust policy, which may be certificate-chain or pin-only (`verify: pin`)
@@ -54,8 +54,8 @@ The plugin declares `LOGIN` only, not `VERIFY`/`VERIFY_IO`, so it cannot verify 
 not list it in `auth.chain`: Busbar refuses to boot when a chain member's plugin does not verify
 inbound callers.
 
-Only `client_id` is required. With the defaults, the browser and token endpoints use
-`https://github.com` and REST requests use `https://api.github.com`.
+Both `client_id` and `client_secret` are required, including when using PKCE. By default, the
+browser and token endpoints use `https://github.com` and REST requests use `https://api.github.com`.
 
 **Hosted browser sign-in.** The plugin declares REDIRECT login (`LOGIN_REDIRECT`) and answers the
 `begin_login`/`complete_login` steps below. Busbar's configuration docs describe a `browser_login`
@@ -70,7 +70,7 @@ until the host implements that route.
 | field | type | default | notes |
 |-------|------|---------|-------|
 | `client_id` | string | *(required)* | GitHub OAuth App / GitHub App client id. Empty is refused |
-| `client_secret` | secret reference | *(none)* | Bound by core to a secret handle before `check`/`open`. An instance opened without one logs a warning and omits it from the token exchange |
+| `client_secret` | secret reference | *(required)* | Core binds the reference to a secret handle before `check`/`open`. Only the token exchange uses the secret |
 | `scopes` | array of strings | `["read:org","read:user"]` | Each entry must be an RFC 6749 §3.3 scope token (no spaces, `"`, `\` or control characters). Scopes the host requests at begin are appended after the configured ones; entries that are not valid scope tokens are dropped and duplicates removed |
 | `api_base` | string | `https://api.github.com` | REST API base; GHES: `https://<host>/api/v3`. Also defines the identity domain. Credentials, query, fragment, whitespace and control characters are refused |
 | `authorize_base` | string | `https://github.com` | Browser authorization base; GHES: `https://<host>`. Credentials, query and fragment are refused |
@@ -78,11 +78,12 @@ until the host implements that route.
 | `fetch_orgs` | bool | `true` | `false` skips the organization lookup and emits only the user grant. `true` requires `scopes` to include `read:org`, `write:org`, `admin:org` or `user` |
 | `ca_cert_pem` | PEM string | *(none)* | Instance CA for GitHub Enterprise Server. Core parses it during binding and passes a trust handle |
 
-Every base must be an `http(s)` URL with a host. Unknown keys are refused (`deny_unknown_fields`).
+Each base must be an `http(s)` URL with a host and an optional decimal port from 0 to 65535.
+Encode spaces in paths. Raw whitespace, control characters, backslashes and unknown settings are refused.
 Diagnostics are `R_CONFIG` refusals naming the field (for example `settings.client_id: empty`);
 wrong types get a generic document diagnostic, and no diagnostic echoes a setting value.
 
-`check` declares the token endpoint, `/user`, and (when `fetch_orgs` is on) the first `/user/orgs`
+`check` declares the token endpoint, `/user`, and (when `fetch_orgs` is on) the first `/user/memberships/orgs`
 page, including endpoints derived from defaults. `authorize_base` is a browser redirect target and
 is not fetched. Core judges transport policy against the declared endpoints: a plain-`http` FETCH
 endpoint requires `insecure_transport.accept` to include `plaintext` on the identity-provider
@@ -112,10 +113,10 @@ identity-providers:
 | step | input | the plugin |
 |------|-------|------------|
 | begin | `begin_login` (core-minted `state` key) | mints its own PKCE pair (host `random` + `digest`), answers the GitHub authorize URL with the S256 `code_challenge`, and keeps the verifier in its STATE answer |
-| 1 | `complete_login`: `code` + `redirect_uri`, the verifier from STATE | `POST {token_base}/login/oauth/access_token` (`Accept: application/json`), with `client_secret` when configured |
+| 1 | `complete_login`: `code` + `redirect_uri`, the verifier from STATE | `POST {token_base}/login/oauth/access_token` (`Accept: application/json`), with `client_secret` |
 | 2 | the token response | `GET {api_base}/user` (bearer) |
-| 3 | the `/user` JSON | `GET {api_base}/user/orgs?per_page=100`, or, if `fetch_orgs: false`, returns the user subject and user grant |
-| 4 | each `/user/orgs` page | follows `Link: rel="next"` (up to 10 pages), then returns the user subject, user grant and organization grants |
+| 3 | the `/user` JSON | `GET {api_base}/user/memberships/orgs?state=active&per_page=100`, or, if `fetch_orgs: false`, returns the user subject and user grant |
+| 4 | each `/user/memberships/orgs` page | follows `Link: rel="next"` (up to 10 pages), then returns the user subject, user grant and organization grants |
 
 A login sends at most 12 hops (token, `/user`, 10 org pages); a further hop is an outage.
 
@@ -126,13 +127,13 @@ A login sends at most 12 hops (token, `/user`, 10 org pages); a further hop is a
 - **Declined (`BAD_CREDENTIAL`):** a callback `error` without a usable `code`, except
   `server_error`, `temporarily_unavailable`, `redirect_uri_mismatch` and `application_suspended`,
   which are outages (the provider `error` takes precedence over missing fields); a callback without
-  such an `error` that is missing or has an empty `code` or `redirect_uri` (no hop is made); a `401` from `/user` or `/user/orgs`; a token-endpoint `400`/`401` carrying an RFC 6749
+  such an `error` that is missing or has an empty `code` or `redirect_uri` (no hop is made); a `401` from `/user` or `/user/memberships/orgs`; a token-endpoint `400`/`401` carrying an RFC 6749
   §5.2 error or `bad_verification_code`/`invalid_grant`/`expired_token`. In a `2xx` token response,
   only `bad_verification_code`, `invalid_grant` and `expired_token` count as credential errors.
 - **Outage (`F_UNAVAILABLE`):** transport failures (a FETCH timeout propagates as `F_TIMEOUT`), redirects, `5xx`, `429`, rate-limit `403`, any
   other unexpected status, operator errors (`incorrect_client_credentials`, `redirect_uri_mismatch`,
   `application_suspended`), and `2xx` replies without a usable bearer token, user profile or
-  organization list. A non-rate-limit `403` from `/user/orgs` is logged as a possible missing
+  organization list. A non-rate-limit `403` from `/user/memberships/orgs` is logged as a possible missing
   `read:org` grant. When FETCH returns a reply the plugin can classify, the outage carries the
   upstream HTTP status as `FACT_BACKEND_STATUS` and any retry delay as `FACT_RETRY_AFTER_S`. When
   a reply body exceeds the FETCH cap, core reports `NeedErr::Limit` and the plugin yields
@@ -152,7 +153,10 @@ reply headers.
 
 ### Organization pages
 
-`/user/orgs` requests 100 orgs a page and follows `Link: rel="next"` only on the `api_base` origin
+For OAuth Apps and GitHub Apps, the plugin requests
+[active memberships](https://docs.github.com/en/rest/orgs/members#list-organization-memberships-for-the-authenticated-user)
+and reads each grant from `organization.id`. A missing or non-active `state` makes the page invalid.
+The plugin requests 100 memberships per page and follows `Link: rel="next"` only on the `api_base` origin
 (scheme, host, effective port) and under its base path, for at most **10 pages**. An unreadable
 `Link` field, an invalid, out-of-base or userinfo-bearing next link, a cyclic next link, or a page
 carrying more than 100 entries ends the login as an outage. If a valid next link remains after the
@@ -206,7 +210,7 @@ plugin does not modify persistent state or relax the host's transition gate.
   key and keep it in STATE; the host must protect the verifier-bearing STATE and return it as
   `L_STATE` for the matching callback.
 - **Credential handling.** The client secret is resolved through the SDK's SECRET operation for the
-  token exchange only. If custody reports it missing, denied or unavailable, or it is not UTF-8,
+  token exchange only. If custody denies access or returns a missing, empty or invalid UTF-8 secret,
   the login fails with `F_UNAVAILABLE` before the request is sent. The form body, bearer header,
   authorization code, PKCE verifier, access token and FETCH reply bodies are held in wiping
   `SecureVec` buffers; the access token is cleared when the flow ends.
