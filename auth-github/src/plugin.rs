@@ -10,9 +10,9 @@
 //! * `login` BEGIN answers REDIRECT (the GitHub authorize URL) and STATE. Core minted the state key, which
 //!   this plugin echoes; the PKCE pair is this plugin's own (E01 phase 2): 32 bytes drawn with the host
 //!   `random`, the verifier their unpadded base64url (RFC 7636 §4.1), the S256 challenge the host `digest`
-//!   of it. This differs from the pinned `Auth::login` contract, which specifies host-supplied PKCE inputs
-//!   and keeps the verifier outside STATE. A compatible host must protect this plugin's verifier-bearing
-//!   STATE ([`STATE_V1`] layout) server-side and return it for the matching COMPLETE. Hosted sign-in needs
+//!   of it. This is the pinned `Auth::login` contract: core sends no PKCE inputs, and the plugin keeps its
+//!   verifier in STATE. The host must protect this plugin's verifier-bearing STATE ([`STATE_V1`] layout)
+//!   server-side and return it for the matching COMPLETE. Hosted sign-in needs
 //!   a provider `browser_login` block, `authorize_base`, and top-level `public_url` and `auth.signing_key`.
 //! * `login` COMPLETE takes the verifier from STATE alone (a STATE without one is REFUSED
 //!   `SECURITY_CHECK`), runs the hop chain over FETCH needs ([`crate::login::GithubLogin::advance`]) and answers
@@ -498,7 +498,7 @@ impl Github {
 
     /// COMPLETE, before any hop: the STATE's verifier and the callback read into the flow that exchanges its
     /// code. The STATE is judged first: one this plugin did not answer is REFUSED `SECURITY_CHECK`, whatever
-    /// the callback says. A provider `error` with no `code` beside it ends the flow at its first step.
+    /// the callback says. A provider `error` with no usable `code` beside it ends the flow at its first step.
     fn callback(&self, input: &LoginIn<'_>) -> Result<Flow, Fail> {
         if input.connect().is_some() {
             return Err(Fail::unsupported());

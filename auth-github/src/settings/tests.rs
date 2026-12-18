@@ -123,12 +123,14 @@ fn an_api_base_that_is_no_identity_domain_is_refused() {
 }
 
 #[test]
-fn oauth_bases_allow_paths_and_reject_queries_and_fragments() {
+fn oauth_bases_allow_paths_and_reject_credentials_queries_and_fragments() {
     for key in ["authorize_base", "token_base"] {
         for (base, accepted) in [
             ("https://ghe.example/enterprise", true),
             ("https://ghe.example/enterprise?mode=demo", false),
             ("https://ghe.example/enterprise#example", false),
+            ("https://u:p@ghe.example", false),
+            ("https://u@ghe.example/enterprise", false),
         ] {
             let mut settings = json!({"client_id": "client"});
             settings[key] = json!(base);
@@ -186,8 +188,19 @@ fn decoder_line_names_only_fields_reported_by_the_decoder() {
 }
 
 #[test]
-fn schema_and_reader_reject_api_base_with_query_fragment_or_whitespace() {
+fn schema_and_reader_reject_hostless_bases() {
+    for key in ["api_base", "authorize_base", "token_base"] {
+        for base in ["https://", "http://", "https:///", "https://:443"] {
+            check(&json!({"client_id": "client", (key): base}), false);
+        }
+    }
+}
+
+#[test]
+fn schema_and_reader_reject_api_base_with_credentials_query_fragment_or_whitespace() {
     for base in [
+        "https://u:p@api.github.com",
+        "https://u@api.github.com/api/v3",
         "https://api.github.com?v=1",
         "https://api.github.com#frag",
         "https://api.github.com /v3",

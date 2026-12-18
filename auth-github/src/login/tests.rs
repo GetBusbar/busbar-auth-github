@@ -274,6 +274,31 @@ fn a_callback_error_is_declined_only_when_it_is_no_outage() {
     }
 }
 
+/// A provider `error` beside a code the flow cannot use (no redirect_uri, or an empty code) is still judged;
+/// beside a usable code, the code's token exchange runs.
+#[test]
+fn a_callback_error_beside_an_unusable_code_is_judged() {
+    let l = login();
+    let error = || Some(SecureVec::from(&b"server_error"[..]));
+    for (code, redirect) in [("c", None), ("", Some(REDIRECT))] {
+        let mut flow = l.start(
+            Some(SecureVec::from(code.as_bytes())),
+            redirect,
+            Some("verifier"),
+            error(),
+        );
+        let end = done(l.advance(&mut flow, None, 1_000));
+        assert_eq!(outage_of(end), (None, None), "{code:?} {redirect:?}");
+    }
+    let mut flow = l.start(
+        Some(SecureVec::from(&b"c"[..])),
+        Some(REDIRECT),
+        Some("verifier"),
+        error(),
+    );
+    send(l.advance(&mut flow, None, 1_000));
+}
+
 #[test]
 fn an_idp_5xx_or_429_is_an_outage_with_its_status_and_retry_hint() {
     let l = login();

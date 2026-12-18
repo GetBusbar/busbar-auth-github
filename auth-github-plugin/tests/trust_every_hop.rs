@@ -20,8 +20,8 @@ const TOKEN: &str = r#"{"access_token":"test-access-0001","token_type":"bearer"}
 const USER: &str = r#"{"id":42,"login":"octocat","name":"The Octocat"}"#;
 const ORGS: &str = r#"[{"id":7,"login":"acme"}]"#;
 const PAGE2: &str = r#"[{"id":9,"login":"beta"}]"#;
-const NEXT: &str = r#"<https://ghe.example/api/v3/user/orgs?page=2>; rel="next""#;
-const DEFAULT_NEXT: &str = r#"<https://api.github.com/user/orgs?page=2>; rel="next""#;
+const GHES_NEXT: &str = r#"<https://ghe.example/api/v3/user/orgs?page=2>; rel="next""#;
+const BARE_NEXT: &str = r#"<https://api.github.com/user/orgs?page=2>; rel="next""#;
 /// `NeedRec`: op u32, flags u32, a u64, b u64, secret u32, trust u32, lens [u32; 4], after the 8-byte record head.
 const HEAD: usize = 8;
 const TRUST_AT: usize = HEAD + 28;
@@ -62,21 +62,22 @@ fn fetch_trusts(settings: &[u8], answers: Vec<Vec<u8>>) -> Vec<u32> {
     trusts
 }
 
-fn answers(next_link: &str) -> Vec<Vec<u8>> {
+/// Token, `/user`, an org page whose `Link` names `next` (on the settings' API origin), then a last org page.
+fn answers(next: &str) -> Vec<Vec<u8>> {
     let ok = |body: &str, headers: &[(&str, &[u8])]| {
         need_res(op::FETCH, 0, 200, body.as_bytes(), headers)
     };
     vec![
         ok(TOKEN, &[]),
         ok(USER, &[]),
-        ok(ORGS, &[("link", next_link.as_bytes())]),
+        ok(ORGS, &[("link", next.as_bytes())]),
         ok(PAGE2, &[]),
     ]
 }
 
 #[test]
 fn the_trust_handle_rides_every_fetch_hop_of_a_sign_in() {
-    let trusts = fetch_trusts(GHES, answers(NEXT));
+    let trusts = fetch_trusts(GHES, answers(GHES_NEXT));
     assert_eq!(
         trusts,
         vec![2, 2, 2, 2],
@@ -86,7 +87,7 @@ fn the_trust_handle_rides_every_fetch_hop_of_a_sign_in() {
 
 #[test]
 fn without_a_trust_handle_no_hop_names_one() {
-    let trusts = fetch_trusts(BARE, answers(DEFAULT_NEXT));
+    let trusts = fetch_trusts(BARE, answers(BARE_NEXT));
     assert_eq!(
         trusts,
         vec![0, 0, 0, 0],

@@ -30,29 +30,29 @@
     },
     "api_base": {
       "type": "string",
-      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://",
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s]",
       "default": "https://api.github.com",
       "description": "REST API base; for GitHub Enterprise Server https://<host>/api/v3. Also defines the immutable identity namespace, including its GHES path. Credentials, query, fragment and whitespace are refused.",
       "not": {
-        "pattern": "[?#\\s]"
+        "pattern": "[?#\\s]|^[^:]*://[^/]*@"
       }
     },
     "authorize_base": {
       "type": "string",
-      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://",
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s]",
       "default": "https://github.com",
       "description": "HTTP(S) base with a host for the browser authorization endpoint. Credentials, queries and fragments are refused.",
       "not": {
-        "pattern": "[?#]|^[Hh][Tt][Tt][Pp][Ss]?://[^/]*@"
+        "pattern": "[?#]|^[^:]*://[^/]*@"
       }
     },
     "token_base": {
       "type": "string",
-      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://",
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s]",
       "default": "https://github.com",
       "description": "HTTP(S) base with a host for the token endpoint. Credentials, queries and fragments are refused.",
       "not": {
-        "pattern": "[?#]|^[Hh][Tt][Tt][Pp][Ss]?://[^/]*@"
+        "pattern": "[?#]|^[^:]*://[^/]*@"
       }
     },
     "fetch_orgs": {
