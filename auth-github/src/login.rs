@@ -17,8 +17,8 @@
 //!
 //! Any HTTP status the IdP answers is fed back to the step machine, per hop (OWNER-SIGNED 2026-10-30: only a
 //! credential error is a declined sign-in). The token endpoint's `400`/`401` carrying an RFC 6749 §5.2 `error`,
-//! and a revoked token's `401` from `/user` or `/user/orgs`, are declined. A `5xx`, a `429`, GitHub's `403`
-//! rate limit, a `403` on `/user/orgs` (the token may lack `read:org`), a redirect, a `404`, a `408` or any other
+//! and a revoked token's `401` from `/user` or `/user/memberships/orgs`, are declined. A `5xx`, a `429`, GitHub's `403`
+//! rate limit, a `403` on `/user/memberships/orgs` (the token may lack `read:org`), a redirect, a `404`, a `408` or any other
 //! status is the IdP not answering: an outage, carrying the IdP's retry hint (`retry-after` seconds or
 //! HTTP-date, or the seconds to `x-ratelimit-reset`) when it gave one.
 
@@ -33,18 +33,18 @@ use serde::Deserialize;
 use crate::{
     build_principal, build_token_exchange, orgs_endpoint, parse_access_token,
     parse_org_groups_into, parse_user, rest_get, user_endpoint, valid_bearer_token, GhUser,
-    GitHubConfig, HopSpec, IdentityDomain, OrgIds, Principal, ORGS_PATH, TOKEN_PATH, USER_PATH,
+    GitHubConfig, HopSpec, IdentityDomain, OrgIds, Principal, TokenError, ORGS_PATH, TOKEN_PATH,
+    USER_PATH,
 };
 
-/// The most `/user/orgs` pages read per login (requests ask for [`crate::ORGS_PER_PAGE`] entries a
+/// The most `/user/memberships/orgs` pages read per login (requests ask for [`crate::ORGS_PER_PAGE`] entries a
 /// page, and a page carrying more is refused). A next link left after the last is logged as a
 /// truncated org list, and the login identifies with the orgs read.
 pub(crate) const MAX_ORG_PAGES: usize = 10;
 /// The bound on the hops one callback sends: the token exchange, `/user`, and the org pages.
 pub(crate) const MAX_HOPS: usize = 2 + MAX_ORG_PAGES;
 /// The most a hop's reply body may carry: 256 KiB, the bound on a token or userinfo endpoint's answer (the
-/// FETCH states it as `max_body`; `advance` checks it again). A GitHub token response or `/user` is under
-/// 2 KiB; a full 100-entry `/user/orgs` page is ~100 KiB.
+/// FETCH states it as `max_body`; `advance` checks it again).
 pub(crate) const MAX_HOP_REPLY_BYTES: usize = 256 * 1024;
 
 /// The reply header fields the step machine reads, and no others: GitHub's rate-limit answer
@@ -224,9 +224,6 @@ impl GithubLogin {
         match step {
             Step::Send(hop) if flow.turns < MAX_HOPS => {
                 flow.turns += 1;
-                if flow.state.hop == Hop::Orgs {
-                    flow.state.org_page_url.clone_from(&hop.url);
-                }
                 Step::Send(hop)
             }
             // Every end leaves the flow holding nothing: the access token is wiped here, not at the drop.
@@ -273,10 +270,10 @@ impl GithubLogin {
         }
         match hop {
             Hop::Token => {
-                let Some(token) =
-                    parse_access_token(body).filter(|token| valid_bearer_token(token.as_slice()))
-                else {
-                    return token_refusal(status, body);
+                let token = match parse_access_token(body) {
+                    Ok(token) if valid_bearer_token(token.as_slice()) => token,
+                    Ok(_) => return token_refusal(status, TokenError::Malformed),
+                    Err(reason) => return token_refusal(status, reason),
                 };
                 flow.state = FlowState {
                     access_token: Some(token),
@@ -317,7 +314,7 @@ impl GithubLogin {
                     return outage(
                         None,
                         Some(status),
-                        "/user/orgs answered 2xx with no org list",
+                        "/user/memberships/orgs answered 2xx with no org list",
                     );
                 };
                 let pages = pages + 1;
@@ -333,7 +330,7 @@ impl GithubLogin {
                         return outage(
                             None,
                             Some(status),
-                            format!("/user/orgs answered a Link field that cannot be read (page {pages}); login cannot finish"),
+                            format!("/user/memberships/orgs answered a Link field that cannot be read (page {pages}); login cannot finish"),
                         );
                     }
                 };
@@ -343,7 +340,7 @@ impl GithubLogin {
                         return outage(
                             None,
                             Some(status),
-                            "/user/orgs answered an invalid or foreign-origin next link; login cannot finish",
+                            "/user/memberships/orgs answered an invalid or foreign-origin next link; login cannot finish",
                         );
                     };
                     let next_url: String = next.into();
@@ -351,7 +348,7 @@ impl GithubLogin {
                         return outage(
                             None,
                             Some(status),
-                            "/user/orgs answered a cyclic next link; login cannot finish",
+                            "/user/memberships/orgs answered a cyclic next link; login cannot finish",
                         );
                     }
                     if pages < MAX_ORG_PAGES {
@@ -422,7 +419,7 @@ enum Hop {
     Token,
     /// `GET /user`.
     User,
-    /// `GET /user/orgs`.
+    /// `GET /user/memberships/orgs`.
     Orgs,
 }
 
@@ -519,8 +516,8 @@ fn loggable(code: &str) -> &str {
 /// * the token endpoint: a 400/401 carrying a §5.2 `error` or a GitHub user-error code
 ///   ([`USER_TOKEN_ERRORS`]) is declined, unless the code is the operator's
 ///   ([`OPERATOR_TOKEN_ERRORS`], an outage at warn); anything else is an outage;
-/// * `/user`, `/user/orgs`: a 401 (the token is not accepted) is declined; a 403 that is GitHub's
-///   rate limit is an outage carrying its retry hint; any other 403 on `/user/orgs` is an outage
+/// * `/user`, `/user/memberships/orgs`: a 401 (the token is not accepted) is declined; a 403 that is GitHub's
+///   rate limit is an outage carrying its retry hint; any other 403 on `/user/memberships/orgs` is an outage
 ///   that may indicate a missing scope; anything else is an outage.
 #[cold]
 #[inline(never)]
@@ -579,7 +576,7 @@ fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str, now_s
                 return outage(
                     None,
                     Some(status),
-                    "/user/orgs answered 403. The access token may lack the read:org scope (check the OAuth App and the scopes setting)",
+                    "/user/memberships/orgs answered 403. The access token may lack the read:org scope (check the OAuth App and the scopes setting)",
                 );
             }
             outage(
@@ -591,7 +588,7 @@ fn refused_answer(hop: Hop, status: u16, fields: &ReplyFields, body: &str, now_s
     }
 }
 
-/// GitHub's `error` code from a token response body (JSON `error` or form `error=`), if any. Only the `error`
+/// GitHub's `error` code from a 400/401 token response body (JSON `error` or form `error=`), if any. Only the `error`
 /// member is read: the access token beside it is never copied.
 fn github_error(body: &str) -> Option<SecureVec> {
     /// The `error` member alone; every other member is ignored unread.
@@ -663,8 +660,8 @@ const OPERATOR_TOKEN_ERRORS: [&str; 3] = [
 /// token nor an error (empty, HTML, not JSON, another `token_type`), is an outage.
 #[cold]
 #[inline(never)]
-fn token_refusal(status: u16, body: &str) -> Step {
-    let Some(code) = github_error(body) else {
+fn token_refusal(status: u16, reason: TokenError) -> Step {
+    let TokenError::Provider(code) = reason else {
         return outage(
             None,
             Some(status),

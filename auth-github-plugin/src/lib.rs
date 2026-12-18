@@ -4,7 +4,7 @@
 //! The GitHub OAuth plugin exports the logic crate's `PLUGIN` header as its only symbol,
 //! `busbar_plugin`, and exposes REDIRECT login through plugin ABI 3. It resolves the client secret
 //! through a host-provided handle and uses FETCH for the token exchange and the `/user` and
-//! `/user/orgs` requests.
+//! `/user/memberships/orgs` requests.
 //!
 //! Hosted sign-in needs a provider `browser_login` block, `authorize_base`, and top-level
 //! `public_url` and `auth.signing_key` settings.

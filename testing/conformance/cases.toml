@@ -20,7 +20,8 @@ secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
 
 [[open]]
 name = "a GitHub Enterprise Server instance opens"
-settings = { client_id = "ent", api_base = "https://ghe.corp.example/api/v3", authorize_base = "https://ghe.corp.example", token_base = "https://ghe.corp.example", fetch_orgs = false, scopes = ["read:user"] }
+settings = { client_id = "ent", client_secret = { env = "GITHUB_CLIENT_SECRET" }, api_base = "https://ghe.corp.example/api/v3", authorize_base = "https://ghe.corp.example", token_base = "https://ghe.corp.example", fetch_orgs = false, scopes = ["read:user"] }
+needs.secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
 expect = "ok"
 
 # The operator's settings with the client secret as a reference (the suite binds it to a handle).
@@ -33,7 +34,8 @@ secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
 # GitHub Enterprise Server: all three bases, an org-less login.
 [[auth]]
 name = "a GHES instance passes the auth suite"
-settings = { client_id = "ent", api_base = "https://ghe.corp.example/api/v3", authorize_base = "https://ghe.corp.example", token_base = "https://ghe.corp.example", fetch_orgs = false, scopes = ["read:user"] }
+settings = { client_id = "ent", client_secret = { env = "GITHUB_CLIENT_SECRET" }, api_base = "https://ghe.corp.example/api/v3", authorize_base = "https://ghe.corp.example", token_base = "https://ghe.corp.example", fetch_orgs = false, scopes = ["read:user"] }
+needs.secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
 
 # The linked plugin accepts the settings written by 1.5.5 as canonical.
 [[migrate]]
@@ -50,28 +52,38 @@ bag = '{}'
 expect = { refused = "R_CONFIG" }
 
 [[migrate]]
+name = "refused: missing client_secret"
+bag = '{"client_id":"client"}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
 name = "refused: empty client_id"
-bag = '{"client_id":""}'
+bag = '{"client_id":"","client_secret":{"env":"GITHUB_CLIENT_SECRET"}}'
+needs.secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
 expect = { refused = "R_CONFIG" }
 
 [[migrate]]
 name = "refused: unknown key"
-bag = '{"client_id":"c","unknown":1}'
+bag = '{"client_id":"c","client_secret":{"env":"GITHUB_CLIENT_SECRET"},"unknown":1}'
+needs.secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
 expect = { refused = "R_CONFIG" }
 
 [[migrate]]
 name = "refused: a scope with a space"
-bag = '{"client_id":"c","scopes":["bad scope"]}'
+bag = '{"client_id":"c","client_secret":{"env":"GITHUB_CLIENT_SECRET"},"scopes":["bad scope"]}'
+needs.secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
 expect = { refused = "R_CONFIG" }
 
 [[migrate]]
 name = "refused: scopes of read:user alone"
-bag = '{"client_id":"c","scopes":["read:user"]}'
+bag = '{"client_id":"c","client_secret":{"env":"GITHUB_CLIENT_SECRET"},"scopes":["read:user"]}'
+needs.secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
 expect = { refused = "R_CONFIG" }
 
 [[migrate]]
 name = "refused: a non-https api_base"
-bag = '{"client_id":"c","api_base":"ftp://api.github.com"}'
+bag = '{"client_id":"c","client_secret":{"env":"GITHUB_CLIENT_SECRET"},"api_base":"ftp://api.github.com"}'
+needs.secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
 expect = { refused = "R_CONFIG" }
 
 [[migrate]]
@@ -91,12 +103,13 @@ expect = { refused = "R_CONFIG" }
 # and the_sha256_oracle_matches_its_vectors (the runner holds its own S256 oracle).
 [[login]]
 name = "PKCE: the challenge is S256 of the verifier the token exchange sends"
-settings = { client_id = "client" }
+settings = { client_id = "client", client_secret = { env = "GITHUB_CLIENT_SECRET" } }
+needs.secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
 pkce = true
 needs.fetch = [
   { method = "POST", url = "https://github.com/login/oauth/access_token", status = 200, body = '{"access_token":"synthetic_tok","token_type":"bearer"}' },
   { method = "GET", url = "https://api.github.com/user", status = 200, body = '{"login":"octocat","id":583231,"name":"The Octocat"}' },
-  { method = "GET", url = "https://api.github.com/user/orgs?per_page=100", status = 200, body = '[{"login":"github","id":3}]' },
+  { method = "GET", url = "https://api.github.com/user/memberships/orgs?state=active&per_page=100", status = 200, body = '[{"state":"active","organization":{"login":"github","id":3}}]' },
 ]
 
 [[login.steps]]
@@ -111,7 +124,8 @@ expect = { subject = "github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:user:583231" }
 # verifier or the callback says. Replaces a_state_without_the_plugins_verifier_is_refused_security_check.
 [[login]]
 name = "a STATE without the plugin's verifier is refused SECURITY_CHECK before any hop"
-settings = { client_id = "client" }
+settings = { client_id = "client", client_secret = { env = "GITHUB_CLIENT_SECRET" } }
+needs.secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
 
 [[login.steps]]
 complete = { callback_query = "code=callback-code", redirect_uri = "https://client.example/callback", nonce = "core-nonce", state = { hex = "" } }
@@ -172,11 +186,12 @@ seen = []
 # (and the grants and name claim); a hop the IdP cannot answer is FAILED F_UNAVAILABLE.
 [[login]]
 name = "a login answers the identity, and an outage is F_UNAVAILABLE"
-settings = { client_id = "client" }
+settings = { client_id = "client", client_secret = { env = "GITHUB_CLIENT_SECRET" } }
+needs.secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
 needs.fetch = [
   { method = "POST", url = "https://github.com/login/oauth/access_token", status = 200, body = '{"access_token":"synthetic_tok","token_type":"bearer"}' },
   { method = "GET", url = "https://api.github.com/user", status = 200, body = '{"login":"octocat","id":583231,"name":"The Octocat"}' },
-  { method = "GET", url = "https://api.github.com/user/orgs?per_page=100", status = 200, body = '[{"login":"github","id":3}]' },
+  { method = "GET", url = "https://api.github.com/user/memberships/orgs?state=active&per_page=100", status = 200, body = '[{"state":"active","organization":{"login":"github","id":3}}]' },
   { method = "POST", url = "https://github.com/login/oauth/access_token", status = 503, headers = [["retry-after", "30"]], body = "" },
 ]
 
@@ -212,7 +227,8 @@ expect = "cancelled"
 # OURS: GHES login coverage uses the existing shipped-image login runner.
 [[login]]
 name = "GHES without org lookup completes against the configured deployment"
-settings = { client_id = "ent", api_base = "https://ghe.corp.example/api/v3", authorize_base = "https://ghe.corp.example", token_base = "https://ghe.corp.example", fetch_orgs = false, scopes = ["read:user"] }
+settings = { client_id = "ent", client_secret = { env = "GITHUB_CLIENT_SECRET" }, api_base = "https://ghe.corp.example/api/v3", authorize_base = "https://ghe.corp.example", token_base = "https://ghe.corp.example", fetch_orgs = false, scopes = ["read:user"] }
+needs.secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
 pkce = true
 needs.fetch = [
   { method = "POST", url = "https://ghe.corp.example/login/oauth/access_token", status = 200, body = '{"access_token":"synthetic_tok","token_type":"bearer"}' },
@@ -233,7 +249,8 @@ seen = [{ op = "fetch", dest = "https://ghe.corp.example/login/oauth/access_toke
 # OURS: callback denial and unsupported credential login must not contact the provider.
 [[login]]
 name = "denied callbacks and credential login send no FETCH"
-settings = { client_id = "client" }
+settings = { client_id = "client", client_secret = { env = "GITHUB_CLIENT_SECRET" } }
+needs.secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
 
 [[login.steps]]
 begin = { redirect_uri = "https://client.example/callback" }
@@ -254,7 +271,8 @@ seen = []
 # must still judge that code. An error parameter cannot bypass the token endpoint's denial.
 [[login]]
 name = "a callback carrying both code and error still requires the token endpoint to accept the code"
-settings = { client_id = "client" }
+settings = { client_id = "client", client_secret = { env = "GITHUB_CLIENT_SECRET" } }
+needs.secrets = [{ pointer = "/client_secret", value = "the-client-secret" }]
 needs.fetch = [
   { method = "POST", url = "https://github.com/login/oauth/access_token", status = 400, body = '{"error":"invalid_grant"}' },
 ]

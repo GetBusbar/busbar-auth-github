@@ -5,7 +5,8 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "client_id"
+    "client_id",
+    "client_secret"
   ],
   "properties": {
     "client_id": {
@@ -29,31 +30,19 @@
       "description": "With fetch_orgs enabled, must include read:org, write:org, admin:org or user."
     },
     "api_base": {
-      "type": "string",
-      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s]",
+      "$ref": "#/$defs/httpBase",
       "default": "https://api.github.com",
-      "description": "REST API base; for GitHub Enterprise Server https://<host>/api/v3. Also defines the immutable identity namespace, including its GHES path. Credentials, query, fragment and whitespace are refused.",
-      "not": {
-        "pattern": "[?#\\s]|^[^:]*://[^/]*@"
-      }
+      "description": "REST API base; for GitHub Enterprise Server https://<host>/api/v3. Also defines the immutable identity namespace, including its GHES path. Credentials, query, fragment and whitespace are refused."
     },
     "authorize_base": {
-      "type": "string",
-      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s]",
+      "$ref": "#/$defs/httpBase",
       "default": "https://github.com",
-      "description": "HTTP(S) base with a host for the browser authorization endpoint. Credentials, queries and fragments are refused.",
-      "not": {
-        "pattern": "[?#]|^[^:]*://[^/]*@"
-      }
+      "description": "HTTP(S) base with a host for the browser authorization endpoint. Credentials, queries and fragments are refused."
     },
     "token_base": {
-      "type": "string",
-      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s]",
+      "$ref": "#/$defs/httpBase",
       "default": "https://github.com",
-      "description": "HTTP(S) base with a host for the token endpoint. Credentials, queries and fragments are refused.",
-      "not": {
-        "pattern": "[?#]|^[^:]*://[^/]*@"
-      }
+      "description": "HTTP(S) base with a host for the token endpoint. Credentials, queries and fragments are refused."
     },
     "fetch_orgs": {
       "type": "boolean",
@@ -83,25 +72,18 @@
     },
     "client_secret": {
       "description": "Secret handle bound by core from the OAuth client secret reference in the identity provider's settings.client_secret.",
-      "oneOf": [
-        {
-          "type": "null"
-        },
-        {
-          "type": "object",
-          "required": [
-            "$secret"
-          ],
-          "properties": {
-            "$secret": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 4294967295
-            }
-          },
-          "additionalProperties": false
+      "type": "object",
+      "required": [
+        "$secret"
+      ],
+      "properties": {
+        "$secret": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
         }
-      ]
+      },
+      "additionalProperties": false
     }
   },
   "allOf": [
@@ -140,5 +122,15 @@
       "pointer": "/api_base",
       "required": false
     }
-  ]
+  ],
+  "$defs": {
+    "httpBase": {
+      "type": "string",
+      "$comment": "Require an HTTP(S) authority, with a bracketed IPv6 literal or a host and an optional decimal port in 0..65535. The URL parser validates the host itself.",
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/:@\\[\\]<>^|]+|\\[[0-9a-fA-F]*:[0-9a-fA-F:.]+\\])(?::0*(?:[0-9]{1,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(?:/.*)?$",
+      "not": {
+        "pattern": "[?#\\\\\\s\\x00-\\x1F\\x7F-\\x9F]"
+      }
+    }
+  }
 }
