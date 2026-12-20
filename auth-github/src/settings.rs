@@ -32,7 +32,11 @@ fn decoder_line(error: &sonic_rs::Error) -> String {
         .find_map(|lead| {
             let rest = text.strip_prefix(lead)?;
             let end = rest.find('`')?;
-            Some(format!("{lead}{}`", &rest[..end]))
+            let key = &rest[..end];
+            if key.chars().any(char::is_control) {
+                return None;
+            }
+            Some(format!("{lead}{key}`"))
         });
     match named {
         Some(line) => format!("settings: {line}"),
