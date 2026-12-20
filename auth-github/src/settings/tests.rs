@@ -205,6 +205,11 @@ fn decoder_line_names_only_fields_reported_by_the_decoder() {
         "settings: unknown field `extra`"
     );
 
+    for key in ["extra\nkey", "extra\rkey", "extra\tkey"] {
+        let line = decoder_line(&sonic_rs::Error::unknown_field(key, &["client_id"]));
+        assert!(!line.chars().any(char::is_control), "{line:?}");
+    }
+
     let ordinary = sonic_rs::Error::invalid_type(Unexpected::Str("example text"), &"a boolean");
     for example in [
         "unknown field `example_label`",
