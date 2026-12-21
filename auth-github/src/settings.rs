@@ -1,30 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The login's settings: reading and vetting the bound config once, in `check` (DRY_RUN) and in `open`. This is
-//! boot-time work, never a call's path.
-//!
-//! Core's binder (IF §12.7) hands the plugin the operator's settings with the client secret reference
-//! (`/client_secret`) and the instance CA (`/ca_cert_pem`) already replaced by `{"$secret": n}` and
-//! `{"$trust": n}` handles. Core's 1.6 migration moves `browser_login.client_secret` into the identity
-//! provider's `settings` before binding. The plugin opens the bound settings without writing them back.
-//!
-//! There is no transport policy here (TRANSPORT-SECURITY-POLICY §5): a base on plain `http://` is a declared
-//! TLS_NONE endpoint ([`crate::plugin`]'s `check`), and core judges it.
+//! Boot-time settings validation for bound GitHub login configs (`check` and `open`).
+//! Transport policy (such as plain `http://`) is enforced by core on endpoints declared in `check`.
 
 use busbar_plugin_sdk::fail::{refused, Fail};
 
 use crate::{GitHubConfig, IdentityDomain, Object};
 
-/// A config reader's refusal as the operator reads it: REFUSED R_CONFIG, the text naming the field. Only a key
-/// name is ever echoed, never a value (a mistyped value is not repeated).
 fn config_refusal(text: impl Into<std::borrow::Cow<'static, str>>) -> Fail {
     Fail::refused_because(refused::R_CONFIG, text)
 }
 
-/// The decoder's complaint reduced to what names a key: serde's own text for an unknown or a missing field
-/// (`unknown field \`x\``, `missing field \`client_id\``), else a fixed line. A decoder message about a wrong
-/// type quotes the value it met, so it is never passed on.
+/// Echo only unknown/missing key names; never pass serde type errors through, as they quote config values.
 fn decoder_line(error: &sonic_rs::Error) -> String {
     let text = error.to_string();
     let named = ["unknown field `", "missing field `"]
@@ -66,13 +54,6 @@ fn canonical_web_base(key: &str, raw: &str) -> Result<String, Fail> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-/// The settings document of one instance, read and vetted.
-///
-/// # Errors
-/// REFUSED R_CONFIG naming the field: not a JSON object, an unknown key, a wrong type, a missing or empty
-/// `client_id`, a scope that is no RFC 6749 scope token, `fetch_orgs` with no scope that reads orgs, a base
-/// that is not an http(s) URL with a host, an OAuth base with credentials, a query or a fragment, an
-/// `api_base` that is no identity domain, a missing client secret or a handle that is 0.
 pub(crate) fn read(config: &[u8]) -> Result<(GitHubConfig, IdentityDomain), Fail> {
     let Object(cfg): Object<GitHubConfig> =
         sonic_rs::from_slice(config).map_err(|e| config_refusal(decoder_line(&e)))?;

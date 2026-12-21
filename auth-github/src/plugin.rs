@@ -1,26 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The kind impl: the GitHub login on the auth kind (`busbar_plugin_sdk::Auth`, ABI 3), its `Open`, its
-//! `check` (every endpoint the config names, TRANSPORT-SECURITY-POLICY §5) and the one `typed_plugin!` line.
-//!
-//! * `describe` declares the one method this plugin serves, `login`, the REDIRECT login kind
-//!   (`FB_LOGIN_REDIRECT`), the settings schema and the two bound positions: `/client_secret` (a secret handle)
-//!   and `/ca_cert_pem` (a trust handle).
-//! * `login` BEGIN answers REDIRECT (the GitHub authorize URL) and STATE. Core minted the state key, which
-//!   this plugin echoes; the PKCE pair is this plugin's own (E01 phase 2): 32 bytes drawn with the host
-//!   `random`, the verifier their unpadded base64url (RFC 7636 §4.1), the S256 challenge the host `digest`
-//!   of it. This is the pinned `Auth::login` contract: core sends no PKCE inputs, and the plugin keeps its
-//!   verifier in STATE. The host must protect this plugin's verifier-bearing STATE ([`STATE_V1`] layout)
-//!   server-side and return it for the matching COMPLETE. Hosted sign-in needs
-//!   a provider `browser_login` block, `authorize_base`, and top-level `public_url` and `auth.signing_key`.
-//! * `login` COMPLETE takes the verifier from STATE alone (a STATE without one is REFUSED
-//!   `SECURITY_CHECK`), runs the hop chain over FETCH needs ([`crate::login::GithubLogin::advance`]) and answers
-//!   the identity (ID_SUBJECT, ID_GROUP*, ID_CLAIM `name`), REFUSED `BAD_CREDENTIAL` when GitHub declined the
-//!   sign-in, or FAILED `F_UNAVAILABLE` with GitHub's Retry-After as `FACT_RETRY_AFTER_S` and its status as
-//!   `FACT_BACKEND_STATUS` when GitHub could not answer (IF §8.3 login outcomes, C-LOGIN-OUTAGE).
-//! * `verify`, `verify_io`, `outbound`, `refresh` and `serve` are not served: the kind's defaults answer REFUSED
-//!   `R_UNSUPPORTED`, and `describe` does not declare them.
+//! `Auth` plugin implementation for GitHub redirect login with plugin-owned PKCE state.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -41,16 +22,12 @@ use crate::{
     valid_bearer_token, HopSpec,
 };
 
-/// The settings document's JSON Schema (it covers every shape `check` accepts; the secret and trust positions
-/// are the binder's `{"$secret": n}` / `{"$trust": n}` objects).
 const SETTINGS_SCHEMA: &str = include_str!("../settings.schema.json");
 
-/// One instance: the login (settings and identity domain).
 pub(crate) struct Github {
     login: GithubLogin,
 }
 
-/// The logged line, in this module's voice.
 #[cold]
 #[inline(never)]
 fn say(h: &impl HostExt, level: u32, text: &str) {
@@ -69,8 +46,7 @@ impl Plugin for Github {
 
     fn check(_cx: Ctx<'static>, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
         let (cfg, _) = settings::read(config)?;
-        // Every URL this config will FETCH, as the Need will state it. The authorize URL is a browser redirect,
-        // never fetched. Later `/user/memberships/orgs` pages are on the API's origin (`next_on_origin`).
+        // Authorize is a browser redirect (never fetched); paginated org URLs stay on api_base's origin.
         ends.fetch(&token_endpoint(&cfg), egress::DEFAULT);
         ends.fetch(&user_endpoint(&cfg), egress::DEFAULT);
         if cfg.fetch_orgs {
@@ -80,8 +56,6 @@ impl Plugin for Github {
     }
 
     fn describe(d: &mut Describe<'_>) {
-        // INTERFACE-MOVE row 17: the operator-written hosts core dials for this instance (FETCH) and the browser
-        // login target (BROWSER_REDIRECT). Their dial classes never take private reach, so nothing widens.
         d.secret_path("/client_secret")
             .trust_path("/ca_cert_pem")
             .endpoint_path(endpoint_purpose::FETCH, "/api_base")
@@ -90,30 +64,16 @@ impl Plugin for Github {
     }
 }
 
-/// The STATE layout's version byte. The STATE this plugin answers at BEGIN and expects as `L_STATE` at
-/// COMPLETE is length-prefixed:
-///
-/// | offset | bytes | value |
-/// |---|---|---|
-/// | 0 | 1 | [`STATE_V1`] (`0x01`), the layout version |
-/// | 1 | 1 | `n`, the verifier's length: [`VERIFIER_LEN`] (43) |
-/// | 2 | `n` | the PKCE `code_verifier`: unpadded base64url of [`VERIFIER_DRAW`] host-drawn bytes |
-///
-/// Any other STATE (empty, as 1.6 phase 1 answered; another version or length; a byte outside the
-/// base64url alphabet; a byte past the verifier) is no login this plugin began: REFUSED `SECURITY_CHECK`.
+/// STATE wire layout: `[STATE_V1, VERIFIER_LEN, <43-byte unpadded base64url PKCE verifier>]`.
+/// Any other shape fails closed with `SECURITY_CHECK`.
 pub(crate) const STATE_V1: u8 = 1;
-/// The random bytes a PKCE verifier is drawn from (RFC 7636 §4.1: 32 octets, 256 bits).
+/// RFC 7636 §4.1: 32 random octets encode to a 43-byte unpadded base64url verifier.
 pub(crate) const VERIFIER_DRAW: usize = 32;
-/// The verifier's length: [`VERIFIER_DRAW`] bytes as unpadded base64url.
 pub(crate) const VERIFIER_LEN: u8 = 43;
-/// The version and verifier length bytes at the start of STATE.
 const STATE_HEADER: [u8; 2] = [STATE_V1, VERIFIER_LEN];
-/// The STATE's whole length: the version, the length byte and the verifier.
 const STATE_LEN: usize = STATE_HEADER.len() + VERIFIER_LEN as usize;
 
-/// BEGIN's PKCE pair: the STATE carrying the verifier ([`STATE_V1`] layout, in wiping custody) and the S256
-/// `code_challenge` of that verifier. The draw and the digest are the host's; a DRBG or digest error is
-/// FAILED `F_UNAVAILABLE` (no login begins without its own verifier, and nothing stands in for one).
+/// Mint STATE (carrying the PKCE verifier in wiping custody) and its S256 challenge via host crypto.
 fn mint_pkce(h: &impl HostExt) -> Result<(SecureVec, String), Fail> {
     let unavailable = || {
         Fail::failed_because(
@@ -140,8 +100,6 @@ fn mint_pkce(h: &impl HostExt) -> Result<(SecureVec, String), Fail> {
     Ok((state, challenge))
 }
 
-/// The PKCE verifier the STATE carries ([`STATE_V1`] layout), or REFUSED `SECURITY_CHECK`: a STATE that is
-/// absent or in any other shape is no login this plugin began, and no other verifier stands in for it.
 fn state_verifier(state: Option<&[u8]>) -> Result<&str, Fail> {
     let refused = || {
         Deny::SecurityCheck
@@ -157,7 +115,6 @@ fn state_verifier(state: Option<&[u8]>) -> Result<&str, Fail> {
     std::str::from_utf8(verifier).map_err(|_| refused())
 }
 
-/// The callback's first `code`, and the first `error` the provider answered.
 fn callback_code(query: &str) -> (Option<SecureVec>, Option<SecureVec>) {
     let mut code = None;
     let mut error = None;
@@ -173,7 +130,6 @@ fn callback_code(query: &str) -> (Option<SecureVec>, Option<SecureVec>) {
         match name {
             b"code" if code.is_none() => {
                 let decoded = codec::percent_decode_lossy(value.as_bytes(), true);
-                // A code that is UTF-8 (every one GitHub issues) is kept as decoded, never copied again.
                 code = Some(if std::str::from_utf8(decoded.as_slice()).is_ok() {
                     decoded
                 } else {
@@ -189,9 +145,7 @@ fn callback_code(query: &str) -> (Option<SecureVec>, Option<SecureVec>) {
     (code, error)
 }
 
-/// `bytes` with each malformed UTF-8 sequence replaced by U+FFFD, as the previous URL decoder read a
-/// callback: the valid runs and the replacement characters appended directly into custody, without a
-/// lossy String allocation.
+/// Lossy UTF-8 replacement directly into wiping custody without an intermediate `String`.
 fn lossy(mut rest: &[u8]) -> SecureVec {
     let mut text = SecureVec::new();
     while !rest.is_empty() {
@@ -213,8 +167,7 @@ fn lossy(mut rest: &[u8]) -> SecureVec {
     text
 }
 
-/// The token hop's form, encoded by the same URL codec directly into shared byte custody: its fields,
-/// then the required client secret. The raw secret can be wiped before the FETCH.
+/// Encode form fields and `client_secret` directly into wiping custody so the raw secret can drop before FETCH.
 fn token_form(hop: &HopSpec, secret: &[u8]) -> Result<SecureVec, Fail> {
     if secret.is_empty() {
         return Err(Fail::failed_because(
@@ -233,7 +186,6 @@ fn token_form(hop: &HopSpec, secret: &[u8]) -> Result<SecureVec, Fail> {
         .iter()
         .map(|(n, v)| (*n, v.as_slice()))
         .chain([("client_secret", secret)]);
-    // Count the same encoder fragments written below, so custody reserves only the encoded form.
     let room = fields
         .clone()
         .map(|(name, value)| {
@@ -241,7 +193,7 @@ fn token_form(hop: &HopSpec, secret: &[u8]) -> Result<SecureVec, Fail> {
                 .chain(url::form_urlencoded::byte_serialize(value))
                 .map(str::len)
                 .sum::<usize>()
-                + 2 // equals sign and the separator (except for the first field)
+                + 2
         })
         .sum::<usize>()
         .saturating_sub(1);
@@ -261,8 +213,6 @@ fn token_form(hop: &HopSpec, secret: &[u8]) -> Result<SecureVec, Fail> {
     Ok(body)
 }
 
-/// A finished login as the answer core reads (IF §8.3 login outcomes): the identity reply, or the failed or
-/// declined refusal.
 fn ended<'w>(h: &impl HostExt, done: Done, out: Login<'w, Later>) -> Result<Replied<'w>, Fail> {
     match done {
         Done::Identity {
@@ -299,13 +249,11 @@ fn ended<'w>(h: &impl HostExt, done: Done, out: Login<'w, Later>) -> Result<Repl
     }
 }
 
-/// REFUSED `BAD_CREDENTIAL`: GitHub declined the sign-in, `why` logged at info.
 fn declined(h: &impl HostExt, why: &str) -> Fail {
     say(h, level::INFO, why);
     Deny::BadCredential.because("GitHub declined the sign-in")
 }
 
-/// FAILED `F_UNAVAILABLE`, with GitHub's Retry-After and status as the facts it stated (IF §8.3, round 21).
 fn outage(retry_after: Option<u64>, status: Option<u16>, text: &'static str) -> Fail {
     let mut fail = Fail::failed_because(failed::F_UNAVAILABLE, text);
     if let Some(seconds) = retry_after {
@@ -317,7 +265,6 @@ fn outage(retry_after: Option<u64>, status: Option<u16>, text: &'static str) -> 
     fail
 }
 
-/// Map an egress refusal or exhausted FETCH limit to a provider outage. Other errors use the SDK mapping.
 fn fetch_failed(e: NeedErr) -> Fail {
     match e {
         NeedErr::Denied => Fail::failed_because(
@@ -332,7 +279,6 @@ fn fetch_failed(e: NeedErr) -> Fail {
     }
 }
 
-/// A configured secret that custody cannot supply prevents the token exchange.
 fn secret_failed(e: NeedErr) -> Fail {
     match e {
         NeedErr::Absent | NeedErr::Denied | NeedErr::Unavailable => Fail::failed_because(
@@ -343,14 +289,12 @@ fn secret_failed(e: NeedErr) -> Fail {
     }
 }
 
-/// The most headers a GitHub OAuth FETCH hop sends inline: optional `content-type`, optional
-/// `authorization`, and up to two static hop headers ([`crate::REST_HEADERS`]).
+/// Inline header budget: optional `content-type`, optional `authorization`, and [`crate::REST_HEADERS`].
 const MAX_HOP_HEADERS: usize = 4;
 
 const _: () = assert!(crate::REST_HEADERS.len() + 2 <= MAX_HOP_HEADERS);
 
-/// Header storage for one FETCH hop: up to [`MAX_HOP_HEADERS`] entries inline (zero heap
-/// allocation for all production hops), falling back to a `Vec` only if a hop supplies more.
+/// Stack-backed header list avoiding heap allocation for all standard hops.
 struct HopHeaders<'a> {
     inline: [(&'a str, &'a [u8]); MAX_HOP_HEADERS],
     len: usize,
@@ -414,7 +358,6 @@ impl<'a> HopHeaders<'a> {
 }
 
 impl Github {
-    /// The trust handle for each hop. `TrustHandle::NONE` uses core's connector trust policy.
     fn trust(&self) -> TrustHandle {
         self.login
             .cfg
@@ -422,7 +365,6 @@ impl Github {
             .map_or(TrustHandle::NONE, |t| TrustHandle(t.n))
     }
 
-    /// Send one hop as a FETCH. Form and Authorization owners wipe on return, refusal or cancellation.
     async fn send(
         &self,
         cx: Ctx<'static>,
@@ -475,8 +417,8 @@ impl Github {
         })
     }
 
-    /// BEGIN: the GitHub authorize URL, core's state key echoed in it beside this plugin's own S256 PKCE
-    /// challenge, and the STATE that keeps the challenge's verifier ([`STATE_V1`] layout).
+    /// Build the authorize redirect URL with host state and plugin-minted S256 PKCE challenge,
+    /// returning the verifier in [`STATE_V1`] custody.
     fn begin(&self, h: &impl HostExt, input: &LoginIn<'_>) -> Result<(String, SecureVec), Fail> {
         if input.connect().is_some() {
             return Err(Fail::unsupported());
@@ -499,9 +441,7 @@ impl Github {
         Ok((url, state))
     }
 
-    /// COMPLETE, before any hop: the STATE's verifier and the callback read into the flow that exchanges its
-    /// code. The STATE is judged first: one this plugin did not answer is REFUSED `SECURITY_CHECK`, whatever
-    /// the callback says. A provider `error` with no usable `code` beside it ends the flow at its first step.
+    /// Verify STATE first so forged or missing state fails closed with `SECURITY_CHECK` regardless of callback query.
     fn callback(&self, input: &LoginIn<'_>) -> Result<Flow, Fail> {
         if input.connect().is_some() {
             return Err(Fail::unsupported());
@@ -514,7 +454,6 @@ impl Github {
             .start(code, input.redirect_uri(), Some(verifier), provider_error))
     }
 
-    /// COMPLETE: the callback's code to an identity.
     async fn complete<'w>(
         &self,
         cx: Ctx<'static>,
@@ -550,8 +489,6 @@ impl Auth for Github {
         input: Input<LoginIn<'_>>,
         out: Login<'w, Later>,
     ) -> Result<Replied<'w>, Fail> {
-        // The input is read where it is lent: a BEGIN answers inside the loan, a COMPLETE leaves it with
-        // the flow (the token exchange's own guarded form), so no record is copied to be read.
         match step {
             LoginStep::Begin => {
                 let (url, state) = input.read(|i| self.begin(cx.services(), &i))?;

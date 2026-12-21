@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Release-candidate promise tests (rc1 suite): a GitHub sign-in becomes the way developers
-//! self-serve a Busbar key. This plugin's half is the sign-in: it sends the developer to GitHub,
-//! takes the callback, and turns it into one stable Busbar identity (the principal a key is issued
-//! to) or no identity at all. GitHub is a scripted fake: the login is a sans-IO hop machine, so no
-//! network is involved.
+//! End-to-end GitHub sign-in contract tests over the sans-IO hop machine.
 
 use super::*;
 use crate::settings;
@@ -27,7 +23,6 @@ fn reply(status: u16, body: &str) -> Answer {
     }
 }
 
-/// Sign in with the callback code `code` against a fake GitHub that answers `answers` in order.
 fn sign_in(l: &GithubLogin, code: &[u8], answers: Vec<Answer>) -> Done {
     let mut flow = l.start(
         Some(SecureVec::from(code)),
@@ -113,8 +108,7 @@ fn promise_github_signin_gives_each_developer_their_own_stable_identity() {
     let alice = sign("alice", 1001);
     let bob = sign("bob", 1002);
     assert_ne!(alice.id, bob.id, "two developers are two identities");
-    // The same developer signing in again, even after renaming their GitHub handle, is the same
-    // identity, so the key they self-serve stays theirs.
+    // Handle renames keep the same numeric user ID and stable principal.
     assert_eq!(alice.id, sign("alice", 1001).id);
     assert_eq!(alice.id, sign("alice-renamed", 1001).id);
 }
@@ -122,14 +116,12 @@ fn promise_github_signin_gives_each_developer_their_own_stable_identity() {
 #[test]
 fn promise_github_signin_that_github_does_not_confirm_identifies_nobody() {
     let l = login();
-    // GitHub rejects the callback code.
     let end = sign_in(
         &l,
         b"stale",
         vec![reply(200, r#"{"error":"bad_verification_code"}"#)],
     );
     assert!(matches!(end, Done::Decline(_)), "{end:?}");
-    // GitHub issues a token but then refuses it on /user.
     let end = sign_in(&l, b"authcode", vec![token(), reply(401, "")]);
     assert!(matches!(end, Done::Decline(_)), "{end:?}");
 }
