@@ -1,32 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! **GitHub-OAuth login module** for busbar: a login-capable auth PLUGIN (kind auth, REDIRECT login) that
-//! establishes identity from a GitHub sign-in. Unlike the OIDC module, GitHub issues an OPAQUE access token
-//! and NO `id_token` JWT, so there is nothing to verify offline against a JWKS: identity comes from GitHub's
-//! REST API (`/user`, `/user/memberships/orgs`).
-//!
-//! ## The hop sequence
-//!
-//! 1. `login` BEGIN: the GitHub authorize URL (`client_id`, `redirect_uri`, `scope`, `state`, PKCE
-//!    `code_challenge`+`S256`). The plugin echoes the host's state key, generates its PKCE pair using host
-//!    `random` and `digest`, and returns the verifier in STATE.
-//! 2. `login` COMPLETE: the callback's `code` + `redirect_uri` + `code_verifier` (from STATE) → `POST`
-//!    `.../login/oauth/access_token`, its `client_secret` field the secret the config's `/client_secret`
-//!    handle names.
-//! 3. The token response → `GET .../user`, bearer-authenticated.
-//! 4. The `/user` response → `GET .../user/memberships/orgs`. When `fetch_orgs = false`, the login
-//!    finishes here with the user subject and grant.
-//! 5. The `/user/memberships/orgs` response → the user subject and grant plus provider-scoped numeric
-//!    organization grants.
-//!
-//! The module asserts IDENTITY only; busbar's `auth.role_bindings.github:` resolves those groups to policy
-//! AFTER. Every hop is a FETCH need: core's connector does the TLS, the egress judgement and the transport
-//! policy; `check` declares the configured FETCH endpoints ([`plugin`]). The plugin can report a provider
-//! retry delay as a fact on a FAILED answer for the host to interpret.
-//!
-//! [`login`] is the sans-IO step machine, [`settings`] the config reader, [`plugin`] the kind impl and the
-//! `typed_plugin!` line.
+//! GitHub OAuth redirect login plugin establishing identity via GitHub's REST API (`/user` and
+//! `/user/memberships/orgs`).
 
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
@@ -47,19 +23,12 @@ use std::marker::PhantomData;
 
 pub use plugin::PLUGIN;
 
-/// The default OAuth scopes requested: `read:org` (to enumerate the caller's org memberships → groups)
-/// and `read:user` (the profile `/user` read). Operators can override via `scopes`; the login asks for the
-/// configured scopes plus any the host requests at begin time.
 fn default_scopes() -> Vec<String> {
     vec!["read:org".to_string(), "read:user".to_string()]
 }
-/// Default REST API base (`api.github.com`). Overridden for GitHub Enterprise Server (GHES), whose
-/// REST API lives at `https://<host>/api/v3`.
 fn default_api_base() -> String {
     "https://api.github.com".to_string()
 }
-/// Default web base of the authorize and token endpoints (`github.com`). Each is overridden to
-/// `https://<host>` for GHES.
 fn default_web_base() -> String {
     "https://github.com".to_string()
 }
@@ -67,100 +36,65 @@ fn default_true() -> bool {
     true
 }
 
-/// A secret position as core's binder wrote it (`{"$secret": n}`, IF §12.7): the handle the plugin asks
-/// custody for. Never the secret itself.
+/// Host-bound secret handle (`{"$secret": n}`), never the secret material itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SecretRef {
-    /// The 1-based handle.
     #[serde(rename = "$secret")]
     pub n: u32,
 }
 
-/// A trust-anchor position as core's binder wrote it (`{"$trust": n}`).
+/// Host-bound trust anchor handle (`{"$trust": n}`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TrustRef {
-    /// The 1-based handle.
     #[serde(rename = "$trust")]
     pub n: u32,
 }
 
-/// The operator's settings for this instance, as core's binder hands them to `check` and `open` (its secret
-/// and trust positions already replaced by handles).
-///
-/// `#[serde(deny_unknown_fields)]` makes a typo'd/stray operator key a loud refusal, never a silent no-op.
+/// Bound instance settings; `deny_unknown_fields` fails closed on stray keys.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GitHubConfig {
-    /// The GitHub OAuth App / GitHub App **client id** (required). Presented on the authorize URL and
-    /// the token exchange. The matching client SECRET is never here: it is the `client_secret` handle.
     pub client_id: String,
-    /// OAuth scopes to request. Default `["read:org", "read:user"]`. `read:org` allows the plugin
-    /// to look up organization memberships. With `fetch_orgs` set to `false`, you can omit `read:org`.
     #[serde(default = "default_scopes")]
     pub scopes: Vec<String>,
-    /// REST API base, e.g. `https://api.github.com`; for **GitHub Enterprise Server**
-    /// `https://<ghes-host>/api/v3`.
     #[serde(default = "default_api_base")]
     pub api_base: String,
-    /// Web base for the **authorize** endpoint. Default `https://github.com`. For GHES set to
-    /// `https://<ghes-host>`.
     #[serde(default = "default_web_base")]
     pub authorize_base: String,
-    /// Web base for the **token** endpoint, e.g. `https://github.com`; for GHES `https://<ghes-host>`.
     #[serde(default = "default_web_base")]
     pub token_base: String,
-    /// Whether to chain `/user/memberships/orgs` and populate immutable organization grants. Default `true`.
-    /// `false` skips the organization membership lookup and returns the user subject and grant
-    /// from `/user`.
     #[serde(default = "default_true")]
     pub fetch_orgs: bool,
-    /// Trust handle bound from `settings.ca_cert_pem`. Core uses the instance's PEM roots as the sole
-    /// trust anchors for certificate-chain verification on FETCH requests carrying this handle.
     #[serde(default, deserialize_with = "optional_object")]
     pub ca_cert_pem: Option<TrustRef>,
-    /// Secret handle bound from the OAuth client secret reference in `settings.client_secret`.
     #[serde(deserialize_with = "required_object")]
     pub client_secret: SecretRef,
 }
 
-/// One GitHub hop as the step machine describes it: method, absolute URL, the form fields and the public
-/// headers. The client secret is NOT in `form`: the driver writes it last, as `client_secret`, into the
-/// one hop that has a form (the token exchange). Not `Clone`: a hop's form holds the callback's code and
-/// verifier, and there is one copy of each.
+/// Non-`Clone` so callback codes and PKCE verifiers stay in single wiping custody;
+/// the driver appends `client_secret` last when encoding the token-exchange form.
 #[derive(Debug)]
 pub(crate) struct HopSpec {
-    /// `GET` or `POST`.
     pub method: &'static str,
-    /// The absolute URL.
     pub url: String,
-    /// The `application/x-www-form-urlencoded` fields (empty for a GET).
     pub form: Vec<(&'static str, SecureVec)>,
-    /// The public request headers (lowercase names).
     pub headers: &'static [(&'static str, &'static str)],
 }
 
-/// The token exchange path.
 pub(crate) const TOKEN_PATH: &str = "/login/oauth/access_token";
-/// The profile path.
 pub(crate) const USER_PATH: &str = "/user";
-/// The organization listing path.
 pub(crate) const ORGS_PATH: &str = "/user/memberships/orgs";
 
-/// The token endpoint URL (`{token_base}/login/oauth/access_token`).
 pub(crate) fn token_endpoint(cfg: &GitHubConfig) -> String {
     [cfg.token_base.trim_end_matches('/'), TOKEN_PATH].concat()
 }
-/// The `/user` endpoint URL (`{api_base}/user`).
 pub(crate) fn user_endpoint(cfg: &GitHubConfig) -> String {
     [cfg.api_base.trim_end_matches('/'), USER_PATH].concat()
 }
-/// First page of active memberships for OAuth App and GitHub App user tokens. GitHub
-/// paginates this list (30 entries a page by default; `per_page=100` is its most). The login follows
-/// each page's `Link: rel="next"` ([`busbar_plugin_sdk::http1::link_with_rel`]) on the API's origin, up to
-/// [`login::MAX_ORG_PAGES`] pages, each subject to the reply byte cap and to [`ORGS_PER_PAGE`]
-/// entries; past that the org list is logged as truncated.
+/// First page of active org memberships (`per_page=100` is GitHub's max);
+/// pagination follows same-origin `Link: rel="next"` up to [`login::MAX_ORG_PAGES`].
 pub(crate) fn orgs_endpoint(cfg: &GitHubConfig) -> String {
     const _: () = assert!(
         ORGS_PER_PAGE == 100,
@@ -174,21 +108,17 @@ pub(crate) fn orgs_endpoint(cfg: &GitHubConfig) -> String {
     .concat()
 }
 
-/// The org entries one `/user/memberships/orgs` page is asked for (`per_page`, GitHub's most). A page that
-/// carries more is no answer GitHub gives to that request: [`parse_org_groups_into`] refuses it, which
-/// bounds the groups one login can assert at [`login::MAX_ORG_PAGES`] pages of this many.
+/// GitHub's `per_page` max; [`parse_org_groups_into`] rejects larger pages to bound total org grants.
 pub(crate) const ORGS_PER_PAGE: usize = 100;
 
-/// Whether `s` is a valid RFC 6749 S3.3 scope-token: `1*( %x21 / %x23-5B / %x5D-7E )`.
+/// RFC 6749 §3.3 scope-token: `1*( %x21 / %x23-5B / %x5D-7E )`.
 pub(crate) fn is_scope_token(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| b == 0x21 || (0x23..=0x5B).contains(&b) || (0x5D..=0x7E).contains(&b))
 }
 
-/// The scopes the authorize URL asks for, lent: the configured ones then `extra` (the host's requested
-/// scopes), order preserved, each once. An `extra` that is not a valid RFC 6749 scope-token is dropped
-/// (defence-in-depth: the host is trusted, but a malformed scope must not reach the authorize URL).
+/// Deduplicated configured and host-requested scopes in order; invalid scope tokens are dropped.
 fn scopes<'a>(cfg: &'a GitHubConfig, extra: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     let mut seen = BTreeSet::new();
     let mut scopes = Vec::with_capacity(cfg.scopes.len());
@@ -200,8 +130,6 @@ fn scopes<'a>(cfg: &'a GitHubConfig, extra: impl Iterator<Item = &'a str>) -> Ve
     scopes
 }
 
-/// The length of `s` once percent-encoded for a URL query value: RFC 3986 unreserved bytes stay literal,
-/// every other byte becomes three.
 fn pct_len(s: &str) -> usize {
     s.bytes()
         .map(|b| {
@@ -214,14 +142,7 @@ fn pct_len(s: &str) -> usize {
         .sum()
 }
 
-/// Build the GitHub **authorization-code** authorize URL: `response_type=code`, `client_id`,
-/// `redirect_uri`, `scope` (the configured scopes, plus `extra_scopes`: the host's requested scopes),
-/// `state` (core's state key), and PKCE `code_challenge` (the plugin's S256 of its own verifier) +
-/// `code_challenge_method=S256`. Structurally cannot contain a `client_secret`: the begin path is public.
-///
-/// GitHub supports S256 PKCE on the web authorization-code flow (2024+); the plugin's `code_challenge` is
-/// always sent. A GitHub OAuth App that has not opted into PKCE simply ignores it, and the paired
-/// `code_verifier` still rides the token exchange harmlessly. See the crate README's PKCE note.
+/// Build the authorization-code URL with S256 PKCE. Apps without PKCE ignore the challenge/verifier.
 pub(crate) fn build_github_authorize_url<'a>(
     cfg: &'a GitHubConfig,
     redirect_uri: &str,
@@ -275,13 +196,8 @@ pub(crate) fn build_github_authorize_url<'a>(
     url
 }
 
-/// Build the token-exchange hop: `POST` to the token endpoint with `client_id`, `code`, `redirect_uri`, and
-/// the PKCE `code_verifier` read back from STATE. The driver appends the required `client_secret`.
-///
-/// GitHub's token endpoint answers `application/x-www-form-urlencoded` UNLESS the request sends
-/// `Accept: application/json`, which this hop sends. [`parse_access_token`] still reads BOTH shapes,
-/// for a GitHub App or GHES that answers the form anyway. The form is 1.5.5's, byte for byte (no
-/// `grant_type`: GitHub's endpoint does not ask for it).
+/// Build the token-exchange POST hop without `client_secret` (appended by the driver) or `grant_type`
+/// (omitted by GitHub's token endpoint). `Accept: application/json` requests JSON, though form replies still parse.
 pub(crate) fn build_token_exchange(
     cfg: &GitHubConfig,
     code: SecureVec,
@@ -301,16 +217,12 @@ pub(crate) fn build_token_exchange(
     }
 }
 
-/// The public request headers of an authenticated GitHub REST hop: the mandatory `User-Agent`
-/// (GitHub rejects a UA-less request) and the `Accept` GitHub recommends. Its `Authorization:
-/// Bearer <token>` is the driver's, written beside them.
+/// GitHub rejects REST requests without `User-Agent`; the driver attaches `Authorization: Bearer`.
 pub(crate) const REST_HEADERS: &[(&str, &str)] = &[
     ("user-agent", "busbar"),
     ("accept", "application/vnd.github+json"),
 ];
 
-/// The GET hop of an authenticated GitHub REST read (`/user`, a `/user/memberships/orgs` page) at `url`, with
-/// [`REST_HEADERS`]; the bearer is written in when it is sent.
 pub(crate) fn rest_get(url: String) -> HopSpec {
     HopSpec {
         method: "GET",
@@ -320,20 +232,15 @@ pub(crate) fn rest_get(url: String) -> HopSpec {
     }
 }
 
-/// A GitHub `/user` profile, reduced to what identity needs.
 #[derive(Debug, PartialEq)]
 pub(crate) struct GhUser {
-    /// The GitHub username (`login`), retained only as display metadata.
+    /// Display metadata only; mutable on GitHub.
     pub login: String,
-    /// The IMMUTABLE numeric account id. A `login` can be renamed, released and re-registered by
-    /// someone else; this cannot. Used in the provider-qualified subject and user grant so operators have
-    /// something stable to bind to — see [`build_principal`].
+    /// Immutable numeric account ID used for subject and grant identity; see [`build_principal`].
     pub id: u64,
-    /// Optional display name.
     pub name: Option<String>,
 }
 
-/// Borrow all three fields from the same guarded JSON decode.
 #[derive(Deserialize)]
 struct TokenWire<'a> {
     #[serde(borrow)]
@@ -344,11 +251,9 @@ struct TokenWire<'a> {
     error: Option<&'a str>,
 }
 
-/// The reason a successful HTTP response supplied no usable token.
 pub(crate) enum TokenError {
-    /// A provider error, including GitHub's HTTP 200 refusals.
+    /// Explicit provider error, including GitHub HTTP 200 refusals.
     Provider(SecureVec),
-    /// Missing or malformed token, or an unsupported token type.
     Malformed,
 }
 
@@ -432,18 +337,12 @@ fn valid_bearer_token(bytes: &[u8]) -> bool {
         && padding.iter().all(|&byte| byte == b'=')
 }
 
-/// The most bytes a GitHub login (a user's or an org's) may hold here; GitHub's own limit is 39 (an
-/// Enterprise Managed User's login adds a `_<shortcode>` suffix to it).
+/// GitHub's login cap is 39 bytes; 64 accommodates Enterprise Managed User `_<shortcode>` suffixes.
 pub(crate) const MAX_LOGIN_BYTES: usize = 64;
-/// The most characters of a profile `name` kept; a longer one is cut.
 pub(crate) const MAX_NAME_CHARS: usize = 256;
 
-/// Whether `login` is one a GitHub reply can carry: non-empty, at most [`MAX_LOGIN_BYTES`], and
-/// only GitHub's login characters: ASCII letters, digits, `-` and `_` (the `_` of an Enterprise
-/// Managed User's `<handle>_<shortcode>`). Hyphen placement is not judged: accounts that predate
-/// GitHub's single-hyphen rule still sign in. Anything else (a control, a format or bidi
-/// character, a separator, `/`, `:`, `@`, non-ASCII) is no login GitHub issues, so the reply
-/// carrying it is foreign (the caller's outage), never an identity or a group.
+/// Fail closed on non-GitHub login characters; `_` is allowed for EMU `<handle>_<shortcode>` logins,
+/// and hyphen placement is unchecked for legacy accounts.
 fn plain_login(login: &str) -> bool {
     !login.is_empty()
         && login.len() <= MAX_LOGIN_BYTES
@@ -452,7 +351,7 @@ fn plain_login(login: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Deserialize a record from named fields in a JSON object.
+/// Rejects JSON arrays/scalars where serde would otherwise accept positional tuples for structs.
 struct Object<T>(T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
@@ -491,8 +390,7 @@ where
     Option::<Object<T>>::deserialize(deserializer).map(|object| object.map(|Object(value)| value))
 }
 
-/// The `/user` members identity reads, each as whatever JSON value the reply carried (so a member of the
-/// wrong type reads as absent, as it always did).
+/// Typed as `sonic_rs::Value` so mismatched field types degrade to absent rather than failing decode.
 #[derive(Deserialize)]
 struct UserWire {
     login: Option<sonic_rs::Value>,
@@ -500,12 +398,8 @@ struct UserWire {
     name: Option<sonic_rs::Value>,
 }
 
-/// Parse a GitHub `/user` response body into a [`GhUser`]. Fail-CLOSED: a missing, empty or
-/// foreign `login` (any character but GitHub's, over [`MAX_LOGIN_BYTES`]), a missing numeric `id`,
-/// or non-JSON yields `None` (the caller's outage). A `name` holding a control, a Unicode format
-/// character (`General_Category=Cf`, so also the invisible ZWNJ/ZWJ joiners: the name is display
-/// text an admin compares by eye) or a line/paragraph separator is not taken (the login is shown
-/// instead); a longer one than [`MAX_NAME_CHARS`] is cut.
+/// Fail-closed `/user` parser; drops `name` containing control, Unicode `Cf`, or separator chars
+/// to prevent invisible/bidi spoofing in admin UIs.
 pub(crate) fn parse_user(body: &str) -> Option<GhUser> {
     let Object(wire): Object<UserWire> = sonic_rs::from_str(body.trim()).ok()?;
     gh_user(
@@ -515,7 +409,6 @@ pub(crate) fn parse_user(body: &str) -> Option<GhUser> {
     )
 }
 
-/// The [`GhUser`] of a `/user` reply's `login`, `id` and `name` members (see [`parse_user`]).
 fn gh_user(login: Option<&str>, id: Option<u64>, name: Option<&str>) -> Option<GhUser> {
     let login = login.filter(|s| plain_login(s))?;
     let id = id.filter(|id| *id != 0)?;
@@ -569,8 +462,8 @@ const IDENTITY_PREFIX: &str = "github-v2:";
 const USER_IDENTITY_KIND: &str = ":user:";
 const ORG_IDENTITY_KIND: &str = ":org:";
 
-/// The bytes an identity adds around its domain at most: `github-v2:` and `:user:` (16) plus a
-/// `u64` id's 20 digits. A domain whose identity could not be measured in a `u32` is refused.
+/// Max fixed framing around the encoded domain (`github-v2:` + `:user:` + 20-digit `u64`),
+/// used to ensure rendered identity lengths fit in `u32`.
 const MAX_IDENTITY_FRAME: usize =
     IDENTITY_PREFIX.len() + USER_IDENTITY_KIND.len() + u64::MAX.ilog10() as usize + 1;
 
@@ -625,17 +518,14 @@ impl IdentityDomain {
         ))
     }
 
-    /// The immutable account subject, also emitted as its explicit user grant identity.
     pub fn user(&self, id: u64) -> String {
         self.identity(USER_IDENTITY_KIND, id)
     }
 
-    /// The immutable organization grant identity.
     pub fn org(&self, id: u64) -> String {
         self.identity(ORG_IDENTITY_KIND, id)
     }
 
-    /// `github-v2:<domain><kind><id>`, in one allocation (a `format!` estimate regrows it).
     fn identity(&self, kind: &str, id: u64) -> String {
         use std::fmt::Write as _;
         let mut s =
@@ -643,25 +533,22 @@ impl IdentityDomain {
         s.push_str(IDENTITY_PREFIX);
         s.push_str(&self.0);
         s.push_str(kind);
-        // Writing a u64 into a String with room for it cannot fail or regrow.
         let _ = write!(s, "{id}");
         s
     }
 }
 
-/// The decimal digits of `n`.
 fn digits(n: u64) -> usize {
     n.checked_ilog10().map_or(1, |d| d as usize + 1)
 }
 
-/// Only an active membership can confer a grant, even if a subsequent page loses the filter.
+/// Only active memberships confer grants, even if a paginated response omits the filter.
 #[derive(Deserialize)]
 struct MembershipWire {
     state: String,
     organization: Object<OrgWire>,
 }
 
-/// The nested organization, with the immutable ID and display login.
 #[derive(Deserialize)]
 struct OrgWire {
     login: Option<sonic_rs::Value>,
@@ -669,7 +556,6 @@ struct OrgWire {
 }
 
 impl OrgWire {
-    /// The entry's positive numeric id, when its login is a plain GitHub login (checked, never emitted).
     fn id(&self) -> Option<u64> {
         self.login
             .as_ref()
@@ -682,8 +568,7 @@ impl OrgWire {
     }
 }
 
-/// One `/user/memberships/orgs` page's ids, staged on the stack. Each entry is judged as the decoder reaches it, so a
-/// malformed entry or one past [`ORGS_PER_PAGE`] stops the decode before the rest is materialised.
+/// Stack-staged page so malformed entries or pages exceeding [`ORGS_PER_PAGE`] abort decode early.
 struct OrgPage {
     ids: [u64; ORGS_PER_PAGE],
     len: usize,
@@ -729,7 +614,7 @@ impl<'de> Deserialize<'de> for OrgPage {
     }
 }
 
-/// The org ids a login read, in first-seen order, each once; `seen` makes the membership test O(log n).
+/// Deduplicated org IDs preserving first-seen order.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct OrgIds {
     ids: Vec<u64>,
@@ -743,7 +628,6 @@ impl OrgIds {
         }
     }
 
-    /// The ids, in first-seen order.
     #[cfg(test)]
     pub(crate) fn as_slice(&self) -> &[u64] {
         &self.ids
@@ -754,13 +638,8 @@ impl OrgIds {
     }
 }
 
-/// Parse one bounded organization page into immutable positive numeric IDs, appended to `groups` (left
-/// as it was when the page is refused). An id `groups` already holds is not appended again: an org that
-/// moves between offset pages while they are read, or a page read twice, is still one grant.
-/// The login is checked as profile metadata but never emitted as an authorization role.
-/// Any malformed entry refuses the whole page; a valid empty page has no org grants.
+/// Validate an entire page before mutating `groups`; deduplicates IDs across shifting offset pages.
 pub(crate) fn parse_org_groups_into(body: &str, groups: &mut OrgIds) -> Option<()> {
-    // The whole page is judged before any id reaches the accumulated groups.
     let page: OrgPage = sonic_rs::from_str(body.trim()).ok()?;
     for &id in page.ids.get(..page.len)? {
         groups.insert(id);
@@ -768,29 +647,21 @@ pub(crate) fn parse_org_groups_into(body: &str, groups: &mut OrgIds) -> Option<(
     Some(())
 }
 
-/// The identity a login reached: the subject, the display name and the roles (groups) the immutable
-/// numeric ids make. What core reads back as ID_SUBJECT, ID_CLAIM(`name`) and ID_GROUP*.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Principal {
-    /// The subject: `github-v2:<domain>:user:<id>`.
     pub id: String,
-    /// The display name (the profile name, else the login).
     pub name: String,
-    /// One `github-v2:<domain>:org:<id>` per organization.
     org_groups: Vec<String>,
 }
 
 impl Principal {
-    /// The explicit user grant, followed by one grant per organization.
+    /// Emits the explicit user grant followed by each organization grant.
     pub(crate) fn groups(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.id.as_str()).chain(self.org_groups.iter().map(String::as_str))
     }
 }
 
-/// Assemble immutable, provider-qualified identity and grant IDs. User and organization
-/// logins are display metadata only: no historical handle/slug identity fallback is emitted.
-/// Existing persistent state requires the host's cold principal transition and explicit
-/// organization-binding reconciliation before this format is activated.
+/// Build immutable provider-qualified subject and org grants; logins remain display metadata only.
 pub(crate) fn build_principal(
     domain: &IdentityDomain,
     user: GhUser,

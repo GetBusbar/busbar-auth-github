@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugin's wire, byte for byte: the golden transcript (`wire_golden.txt`) of every crossing core makes into this
-//! image (describe, check, open, every login step with its FETCH and SECRET NEEDs: BEGIN, COMPLETE, each refusal,
-//! decline and outage) is based on CI job 284367 at d4becc4df66a519e6c8011a157efaf618cf55ce3,
-//! updated for required client secrets and active organization memberships. A changed byte fails here
-//! with the transcript. The recorder's host draws 0x5a for every random byte, so PKCE and STATE are fixed.
+//! Byte-for-byte wire golden transcript test (`wire_golden.txt`) under deterministic host crypto (`0x5a` random bytes).
 
 mod golden;
 
@@ -16,7 +12,6 @@ use golden::{need_res, AuthCall};
 
 const CALLBACK: &str = "https://app.example/auth/callback";
 
-/// The STATE BEGIN answers under the recorder's host: version 1, 43, the base64url of 32 bytes of 0x5a.
 fn state() -> Vec<u8> {
     [&[1, 43][..], b64url_encode(&[0x5a; 32]).as_bytes()].concat()
 }
@@ -61,13 +56,11 @@ fn secret(value: &str) -> Vec<u8> {
     need_res(op::SECRET, 0, 0, value.as_bytes(), &[])
 }
 
-/// A NEED answerer that replays `script`, one answer per NEED step.
 fn script(answers: Vec<Vec<u8>>) -> impl FnMut(&[u8]) -> Vec<u8> {
     let mut answers = answers.into_iter();
     move |_| answers.next().unwrap_or_default()
 }
 
-// The provider's access token is an opaque placeholder, not a credential shape (the plugin forwards it verbatim).
 const TOKEN: &str =
     r#"{"access_token":"test-access-0001","token_type":"bearer","scope":"read:org"}"#;
 const USER: &str = r#"{"id":42,"login":"octocat","name":"The Octocat"}"#;
@@ -101,14 +94,12 @@ fn the_wire_is_the_recorded_golden() {
             complete(Some("error=access_denied"), Some(&state)),
             complete(Some("error=access_denied&code=a"), Some(&state)),
         ],
-        // 1.5.5 core dispatches any callback carrying a code, even with an error beside it.
-        // Current adapter preserves that precedence; the token endpoint still judges the code.
+        // A callback carrying a code takes precedence over an error parameter; the token endpoint judges the code.
         script(vec![
             secret("shh"),
             fetch(400, r#"{"error":"invalid_grant"}"#, &[]),
         ]),
     );
-    // The full login: client secret, token, user, orgs.
     wire += &golden::auth(
         plugin,
         SECRET_CFG,
@@ -120,7 +111,6 @@ fn the_wire_is_the_recorded_golden() {
             fetch(200, ORGS, &[]),
         ]),
     );
-    // A second org page.
     wire += &golden::auth(
         plugin,
         DEFAULT_CFG,
@@ -158,7 +148,6 @@ fn the_wire_is_the_recorded_golden() {
             fetch(200, ORGS, &[]),
         ]),
     );
-    // Declines and outages at each hop.
     for mut answers in [
         vec![fetch(401, r#"{"error":"bad_verification_code"}"#, &[])],
         vec![fetch(200, r#"{"error":"bad_verification_code"}"#, &[])],
@@ -214,7 +203,6 @@ fn the_wire_is_the_recorded_golden() {
     );
 }
 
-/// Unpadded base64url.
 fn b64url_encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();

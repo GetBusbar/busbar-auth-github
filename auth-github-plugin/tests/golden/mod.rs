@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The wire golden recorder for an auth image (test code; the engine's busbar-plugin-test `golden::auth`, which this
-//! repository does not link): drives the linked image through its real entries, the crossings core makes, and
-//! records every answer byte for byte, one line per crossing: `<label> <status> <hex>`. Equal transcripts are
-//! identical wire bytes. NEEDs are answered by the caller (`answer` builds one NEED_RES block); each step is
-//! recorded. Host crypto is a deterministic stand-in (see `Fixed`): a transcript never depends on keys or
-//! randomness, and a test can build the digest a setting must hold by hand.
+//! Wire golden test recorder for an auth plugin image with deterministic host crypto (`Fixed`).
 
 use std::fmt::Write as _;
 
@@ -22,9 +17,7 @@ use busbar_plugin_sdk::host_side::watch::{ENTRY_DESCRIBE, ENTRY_OPEN, ENTRY_RESU
 use busbar_plugin_sdk::records::tag;
 use busbar_plugin_sdk::types::{Call, Status};
 
-/// Deterministic host crypto: a digest or MAC of N bytes is `key ‖ data` cut or zero-padded to N (SHA-256 of
-/// "tok" is `746f6b` then 29 zero bytes); a signature verifies when it equals the message; random bytes are 0x5a;
-/// a signature is the message.
+/// Deterministic host crypto: digests/MACs truncate or zero-pad `key || data`; random fills 0x5a.
 struct Fixed;
 
 fn fixed(len: usize, parts: &[&[u8]]) -> Vec<u8> {
@@ -81,21 +74,15 @@ impl HostCrypto for Fixed {
 
 static HOST: Host = host::<Fixed>();
 
-/// The answer block every crossing writes into (16 MiB, the reply cap).
 const MAX_OUT: usize = 16 << 20;
 
-/// The instance slot every crossing runs as. Core runs each entry under the SDK's entry guard
-/// (`entry::guard_fixed`, IF §10.7): the slot is the thread's entry owner for the call, so host `random` and
-/// `crypto` serve it (outside an entry they answer RNG) and their arena is reclaimed at the entry's exit.
+/// Entry owner slot for `entry::guard_fixed` so host `random`/`crypto` serve calls and reclaim arena memory on exit.
 const SLOT: u32 = 1;
 
-/// A method's entry index (its slot), as core's guard records it.
 fn method(slot: usize) -> u8 {
     u8::try_from(slot).expect("a method slot below 56")
 }
 
-/// One crossing, recorded as a line: `f` runs as entry
-/// `entry_index` of [`SLOT`] inside the entry guard. Returns its answer bytes.
 fn cross(
     log: &mut String,
     label: &str,
@@ -116,8 +103,7 @@ fn cross(
     bytes
 }
 
-/// The answer as recorded. An `open` answer's INSTANCE record body is the boxed instance's heap address (a per-run
-/// handle), so it is written as a fixed zero placeholder; the records are parsed and every other byte is kept.
+/// Zero out the per-run heap address in `open` INSTANCE records so transcripts are deterministic.
 fn recorded(label: &str, answer: &[u8]) -> Vec<u8> {
     let mut bytes = answer.to_vec();
     if label != "open" && !label.starts_with("open.") {
@@ -136,20 +122,15 @@ fn recorded(label: &str, answer: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// The record head at `at` (tag u16, reserved u16, body length u32; native-endian): its tag and body length.
 fn record_head(bytes: &[u8], at: usize) -> Option<(u16, usize)> {
     let rec_tag = u16::from_ne_bytes(bytes.get(at..at + 2)?.try_into().ok()?);
     let len = u32::from_ne_bytes(bytes.get(at + 4..at + 8)?.try_into().ok()?);
     Some((rec_tag, usize::try_from(len).ok()?))
 }
-/// One crossing of an auth transcript.
 pub enum AuthCall {
-    /// The async `login` at a step, over its request records, as core encodes them.
     Login(u32, Vec<u8>),
 }
 
-/// An auth image's transcript: describe; check, then open, with `settings`; then each of `calls`, answering each
-/// NEED step of an async one (and of an open that asks NEEDs) with `answer(need records)`.
 pub fn auth(
     plugin: &'static LinkedPlugin,
     settings: &[u8],
@@ -243,8 +224,7 @@ pub fn auth(
     log
 }
 
-/// One NEED_RES record as core's need router writes it: `op`, `status`, `a`, data0, then data1's header pairs (a
-/// non-OK answer carries only its status). Every field native-endian, the record padded to 8.
+/// Build one 8-byte-padded native-endian `NEED_RES` record; non-zero status omits payload.
 pub fn need_res(op: u32, status: u32, a: u64, data0: &[u8], pairs1: &[(&str, &[u8])]) -> Vec<u8> {
     let ok = status == 0;
     let mut data1 = Vec::new();
