@@ -5,10 +5,9 @@ use super::*;
 use busbar_plugin_sdk::secure::SecureVec;
 use busbar_plugin_sdk::types::Status;
 
-/// A genuine S256 verifier (RFC 7636 Appendix B).
+/// RFC 7636 Appendix B test vector.
 const CORE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
-/// A STATE in this plugin's [`STATE_V1`] layout around `verifier`.
 fn v1_state(verifier: &[u8]) -> Vec<u8> {
     let mut state = vec![
         STATE_V1,
@@ -205,7 +204,6 @@ fn hop_headers_stay_inline_for_oauth_hops_and_spill_above_four() {
         ]
     );
 
-    // Empty inline case.
     let empty = HopHeaders::build(false, None, &[]);
     assert_eq!(empty.spill.capacity(), 0);
     assert!(empty.as_slice().is_empty());

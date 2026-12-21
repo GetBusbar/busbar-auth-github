@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The hop machine's tests: scripted far-end answers fed to [`GithubLogin::advance`], hermetic (the machine is
-//! sans-IO). They cover what the old door tests held and the SDK suites cannot reach (a login is FETCH needs,
-//! which `suites::auth` does not script): the hop order, what each answer means, pagination, the rate-limit
-//! hint, and the outage/decline split core's outcome page rests on (IF §8.3, C-LOGIN-OUTAGE).
+//! Hermetic tests for [`GithubLogin::advance`] covering hop order, pagination, rate-limit hints, and decline vs. outage classification.
 
 use super::*;
 use crate::settings;
@@ -38,7 +35,6 @@ fn reply_with(status: u16, fields: &[(&str, &str)], body: &str) -> Answer {
     }
 }
 
-/// The hop the step asks to send.
 fn send(step: Step) -> HopSpec {
     match step {
         Step::Send(hop) => hop,
@@ -46,7 +42,6 @@ fn send(step: Step) -> HopSpec {
     }
 }
 
-/// The outcome the step ended with.
 fn done(step: Step) -> Done {
     match step {
         Step::Done(done) => done,
@@ -68,7 +63,6 @@ fn started(l: &GithubLogin) -> (Flow, HopSpec) {
     (flow, hop)
 }
 
-/// Run the chain: the answers in order, each fed after its hop is sent. Returns the hops sent and the end.
 fn run(l: &GithubLogin, answers: Vec<Answer>) -> (Vec<HopSpec>, Done) {
     let (mut flow, first) = started(l);
     let mut hops = vec![first];
@@ -253,9 +247,6 @@ fn an_incomplete_callback_is_declined_with_no_hop_sent() {
     }
 }
 
-/// A callback carrying the provider's `error` and no code: the user's refusal is declined; the IdP
-/// unavailable (RFC 6749 §4.1.2.1) or the operator's misconfiguration GitHub redirects to the callback is an
-/// outage, as the same operator codes are at the token endpoint. No hop is sent either way.
 #[test]
 fn a_callback_error_is_declined_only_when_it_is_no_outage() {
     let l = login();
@@ -283,8 +274,6 @@ fn a_callback_error_is_declined_only_when_it_is_no_outage() {
     }
 }
 
-/// A provider `error` beside a code the flow cannot use (no redirect_uri, or an empty code) is still judged;
-/// beside a usable code, the code's token exchange runs.
 #[test]
 fn a_callback_error_beside_an_unusable_code_is_judged() {
     let l = login();
@@ -711,8 +700,6 @@ fn guarded_token_errors_preserve_the_previous_typed_and_form_shapes() {
     }
 }
 
-/// A Retry-After HTTP-date before the epoch is a past instant, as every other past date is: retry now. The
-/// SDK's date reader (`busbar_plugin_sdk::date`) clamps it to 0.
 #[test]
 fn a_retry_after_date_before_the_epoch_is_a_past_instant() {
     let fields = ReplyFields::kept([("retry-after", &b"Wed, 31 Dec 1969 23:59:59 GMT"[..])]);

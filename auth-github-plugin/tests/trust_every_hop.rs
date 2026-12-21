@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The operator's trust handle (`ca_cert_pem`) rides every FETCH hop of a sign-in: the token exchange, `/user`, and
-//! each `/user/memberships/orgs` page. Core reads the handle out of each NEED record, so a hop that dropped it would silently
-//! fall back to the default roots (the GHES operator's private CA would stop being the only trust anchor). The
-//! NEED records core receives are captured and their `trust` field read byte for byte.
+//! Verifies the configured `ca_cert_pem` trust handle is carried on every FETCH hop so GHES private CAs never fall back to default roots.
 
 mod golden;
 
@@ -39,7 +36,6 @@ fn complete() -> AuthCall {
     AuthCall::Login(aw::LOGIN_COMPLETE, r.as_bytes().to_vec())
 }
 
-/// Every FETCH NEED the sign-in sends, as the trust handle it carried; the fake GitHub answers `answers` in order.
 fn fetch_trusts(settings: &[u8], answers: Vec<Vec<u8>>) -> Vec<u32> {
     let mut answers = answers.into_iter();
     let mut trusts = Vec::new();
@@ -62,7 +58,6 @@ fn fetch_trusts(settings: &[u8], answers: Vec<Vec<u8>>) -> Vec<u32> {
     trusts
 }
 
-/// Token, `/user`, an org page whose `Link` names `next` (on the settings' API origin), then a last org page.
 fn answers(next: &str) -> Vec<Vec<u8>> {
     let ok = |body: &str, headers: &[(&str, &[u8])]| {
         need_res(op::FETCH, 0, 200, body.as_bytes(), headers)

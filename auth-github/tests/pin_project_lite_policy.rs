@@ -1,5 +1,4 @@
-//! Dependency policy (Aikido 66266449): no lockfile of this repository may resolve
-//! `pin-project-lite` below 0.2.19.
+//! Enforces that all repository lockfiles resolve `pin-project-lite` at 0.2.19 or newer.
 
 /// Cargo supplies valid SemVer. Against a stable floor we only need the numeric core and
 /// whether it is a prerelease. Build metadata has no precedence, even when it contains '-'.

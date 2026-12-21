@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! GitHub-login logic tests: the pure helpers (URLs, hop descriptions, body parsers), hermetic.
+//! Hermetic unit tests for URL builders, hop specs, and response parsers.
 
 use super::*;
 use busbar_plugin_sdk::http1;
 
-/// Percent-encode `s` for a URL query-component value: the oracle the authorize URL's encoding is pinned to.
+/// Reference encoder oracle for authorize-URL query values.
 fn pct(s: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(s.len());
@@ -25,11 +25,8 @@ fn pct(s: &str) -> String {
     out
 }
 
-/// The space-delimited `scope` value as it was built: the configured scopes plus `extra`, order
-/// preserved and de-duplicated, an `extra` that is no scope-token dropped. The oracle [`scopes`] is
-/// pinned to.
+/// Reference scope-list oracle for [`scopes`].
 fn scope_value(cfg: &GitHubConfig, extra: &[String]) -> String {
-    // A scope token holds no space, so the value written so far is searched split on spaces.
     let mut out = String::new();
     for s in cfg.scopes.iter().chain(extra) {
         if is_scope_token(s) && !out.split(' ').any(|x| x == s) {
@@ -42,8 +39,7 @@ fn scope_value(cfg: &GitHubConfig, extra: &[String]) -> String {
     out
 }
 
-/// [`build_github_authorize_url`] as it was built (`format!` over [`pct`] and [`scope_value`]):
-/// the oracle its bytes are pinned to.
+/// Reference `format!` oracle for [`build_github_authorize_url`].
 fn authorize_url_by_format(
     cfg: &GitHubConfig,
     redirect_uri: &str,
@@ -62,19 +58,16 @@ fn authorize_url_by_format(
     )
 }
 
-/// One organization page's ids ([`parse_org_groups_into`] over an empty list).
 fn parse_org_groups(body: &str) -> Option<Vec<u64>> {
     let mut groups = OrgIds::default();
     parse_org_groups_into(body, &mut groups)?;
     Some(groups.into_vec())
 }
 
-/// Whether `token` holds exactly `want`.
 fn holds(token: Result<SecureVec, TokenError>, want: &str) -> bool {
     token.is_ok_and(|t| t.as_slice() == want.as_bytes())
 }
 
-/// The principal the production decoders ([`parse_user`], [`parse_org_groups`]) and
 fn principal(user_body: &str, orgs_body: Option<&str>) -> Option<Principal> {
     let user = parse_user(user_body)?;
     let groups = match orgs_body {
@@ -88,12 +81,10 @@ fn principal(user_body: &str, orgs_body: Option<&str>) -> Option<Principal> {
     ))
 }
 
-/// The SDK's Link reader asked for `rel="next"` (the plugin's one use of it).
 fn read_link(link: &str) -> Option<Option<&str>> {
     http1::link_with_rel(link, "next")
 }
 
-/// The `rel="next"` target of a `Link` field, an unreadable field read as none.
 fn next_link(link: &str) -> Option<&str> {
     read_link(link).flatten()
 }
@@ -142,7 +133,6 @@ fn build_github_authorize_url_has_state_scope_no_secret() {
     );
 }
 
-/// The token-exchange hop: POST to the token endpoint, the secret field named for the driver
 #[test]
 fn the_token_exchange_hop_names_the_secret_field_and_leaves_it_empty() {
     let hop = build_token_exchange(
@@ -177,7 +167,6 @@ fn the_token_exchange_hop_names_the_secret_field_and_leaves_it_empty() {
     );
 }
 
-/// The `/user` hop carries the public User-Agent + Accept headers, no form, no secret field: the
 #[test]
 fn the_userinfo_hop_carries_the_public_headers_and_no_bearer() {
     let hop = rest_get(user_endpoint(&cfg()));
@@ -195,7 +184,6 @@ fn the_userinfo_hop_carries_the_public_headers_and_no_bearer() {
     assert_eq!(hop.headers, REST_HEADERS);
 }
 
-/// Both token-response shapes parse; GitHub's 200-with-`error` body and an empty token do not.
 #[test]
 fn parse_access_token_reads_both_shapes_and_refuses_an_empty_or_missing_token() {
     assert!(holds(
@@ -321,7 +309,6 @@ fn identity_malformed_orgs_rejects_but_empty_array_identifies() {
     );
 }
 
-/// The `/user` body must carry a numeric `id`. That shape check is the only thing standing between
 #[test]
 fn a_user_body_without_a_numeric_id_is_refused() {
     assert!(
@@ -480,9 +467,7 @@ fn next_link_reads_the_next_relation_only() {
     }
 }
 
-/// RFC 8288 §3.3: only a link's first `rel` counts, and a quoted value is one quoted-string (a `;`,
-/// `,`, `<` or `rel=next` inside it is not syntax). A field that cannot be read is told apart from
-/// one with no next link.
+/// RFC 8288 §3.3: only the first `rel` applies, and quoted values are opaque.
 #[test]
 fn next_link_honours_the_first_rel_and_quoted_values_only() {
     for (link, want) in [
