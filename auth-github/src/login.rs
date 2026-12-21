@@ -504,10 +504,13 @@ fn github_error(body: &str) -> Option<SecureVec> {
     let trimmed = body.trim();
     if trimmed.starts_with('{') {
         let mut decoded = SecureVec::zeroed(trimmed.len());
-        return sonic_rs::from_slice_borrowed::<ErrorMember<'_>>(trimmed.as_bytes(), &mut decoded)
-            .ok()?
-            .error
-            .map(|error| SecureVec::from(error.as_bytes()));
+        return busbar_plugin_sdk::json::from_slice_borrowed::<ErrorMember<'_>>(
+            trimmed.as_bytes(),
+            &mut decoded,
+        )
+        .ok()?
+        .error
+        .map(|error| SecureVec::from(error.as_bytes()));
     }
     if trimmed.starts_with('[') {
         return None;

@@ -268,8 +268,9 @@ pub(crate) fn parse_access_token(body: &str) -> Result<SecureVec, TokenError> {
     }
     if trimmed.starts_with('{') {
         let mut decoded = SecureVec::zeroed(trimmed.len());
-        let wire: TokenWire<'_> = sonic_rs::from_slice_borrowed(trimmed.as_bytes(), &mut decoded)
-            .map_err(|_| Malformed)?;
+        let wire: TokenWire<'_> =
+            busbar_plugin_sdk::json::from_slice_borrowed(trimmed.as_bytes(), &mut decoded)
+                .map_err(|_| Malformed)?;
         if let Some(error) = wire.error {
             return Err(Provider(SecureVec::from(error.as_bytes())));
         }
