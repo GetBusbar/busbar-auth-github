@@ -15,7 +15,7 @@ golden = ["busbar-plugin-sdk/host"]
 
 [dependencies]
 # The one busbar crate a plugin names is the plugin SDK, pinned by git rev in the workspace root.
-busbar-plugin-sdk = { workspace = true, features = ["codec", "date", "http1"] }
+busbar-plugin-sdk = { workspace = true, features = ["codec", "date", "http1", "json"] }
 base64 = { workspace = true }
 serde = { workspace = true }
 sonic-rs = { workspace = true }
