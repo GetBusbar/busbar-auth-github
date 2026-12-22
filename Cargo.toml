@@ -1,16 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # RENDERED by `busbar-release plugin heal`, in part: the busbar-plugin-sdk row and the block between the BEGIN
-# and END RENDERED markers in [patch.crates-io]. The row names the engine on the forge at the `.busbar-ref`
-# revision: by that commit (rev, the default) or, with `heal --sdk-tag`, by its sdk-v tag; version = the sdk's
-# version there. The block is core's root [patch.crates-io] at that revision, the rows this Cargo.lock reaches,
+# and END RENDERED markers in [patch.crates-io]. The row names the engine on the forge by the tag in
+# `.busbar-ref` (`engine-green`, the permanent plugin pin): a tag, not a commit, so Cargo.lock is the only
+# commit pin (`--locked` holds it; re-resolving the lock follows the tag); version = the sdk's version there.
+# The block is core's root [patch.crates-io] at the commit its BEGIN marker names, the rows this Cargo.lock reaches,
 # only while the sdk's json or memio feature is on (a patch applies only at the consuming root). Heal rewrites
 # both, so a hand edit is overwritten. Everything else in this file is this repository's own.
 #
 # One repo per plugin, every repo a twin: this workspace is exactly two crates, the logic (the rlib a
 # busbar build links) and the thin cdylib that packages it as a droppable `kind: auth` plugin
 # (crate `busbar-auth-github-plugin`). Its only busbar dependency is busbar-plugin-sdk (no busbar dev-dependency). Its conformance cases are testing/conformance/cases.toml. All Git dependencies on
-# GetBusbar/busbar use the pin in `.busbar-ref`. No sibling-checkout path dependency ships in any manifest.
+# GetBusbar/busbar follow the tag `.busbar-ref` names, not a rev; Cargo.lock records the commit it resolved to. No sibling-checkout path dependency ships in any manifest.
 #
 # THIRD-PARTY VERSIONS ARE THE FLEET'S, NOT THIS REPO'S. The table below is busbar's own root
 # `[workspace.dependencies]` (third-party rows) at busbar 767e236d8b98e04805366b11dac31446d7723dba, followed by the plugin-only rows
@@ -19,7 +20,7 @@
 # `deps.toml` row in busbar first. Heal seeds resolution from busbar's lock at the pin; this
 # plugin retains its own Cargo.lock and CI checks its pinned core revision and dependency policy.
 # These table-source revisions record generated dependency provenance independently of the
-# runtime SDK revision in `.busbar-ref`; repinning the SDK does not regenerate these tables.
+# runtime SDK revision in Cargo.lock; repinning the SDK does not regenerate these tables.
 [workspace]
 resolver = "2"
 members = [
@@ -65,7 +66,7 @@ unsafe_code = "forbid"
 
 [workspace.dependencies]
 foldhash = "0.2"
-busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "3e48b10a21676a9bc40f09e44636494895af0568", version = "=1.6.0-rc.2", features = ["json"] }
+busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "78b746973103cad7b7053e82772a7e88e3cc7776", version = "=1.6.0-rc.2", features = ["json"] }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
