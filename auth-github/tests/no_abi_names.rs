@@ -188,6 +188,17 @@ fn scan_dir(dir: &std::path::Path, found: &mut Vec<String>) {
     }
 }
 
+/// Scans in-memory sources as one crate; the files are named `f0.rs`, `f1.rs` and so on.
+fn named(files: &[&str]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (i, src) in files.iter().enumerate() {
+        for (line, sdk_path) in scan(src) {
+            found.push(format!("f{i}.rs:{line}: names `{sdk_path}`"));
+        }
+    }
+    found
+}
+
 #[test]
 fn raw_identifiers_do_not_hide_sdk_paths() {
     let src = r##"let r#type = r#"busbar_plugin_sdk::ffi"#;
@@ -201,6 +212,39 @@ use r#busbar_plugin_sdk::r#bridge;"##;
             (4, "busbar_plugin_sdk::bridge".to_owned()),
         ]
     );
+}
+
+#[test]
+fn the_scan_finds_a_wire_path_however_it_is_named() {
+    let cases: &[&[&str]] = &[
+        &["use busbar_plugin_sdk::records::tag;"],
+        &["use ::busbar_plugin_sdk::bridge;"],
+        &["use busbar_plugin_sdk::{fail::Fail, secret::tag};"],
+        &["fn f() { let _ = busbar_plugin_sdk::Status::Ok; }"],
+        &["use busbar_plugin_sdk::*;"],
+        &["use busbar_plugin_sdk::{fail::Fail, *};"],
+        &["use busbar_plugin_sdk::need::*;"],
+        &["use busbar_plugin_sdk as sdk; use sdk::ffi::X;"],
+        &["use busbar_plugin_sdk::{self as sdk}; fn f() -> sdk::Status { todo!() }"],
+        &["use busbar_plugin_sdk::auth as aw; fn f() { let _ = aw::tag::X; }"],
+        &["use busbar_plugin_sdk::auth; fn f() { let _ = auth::tag::X; }"],
+        &["use busbar_plugin_sdk::need::{self}; fn f(_: need::ChainBytes) {}"],
+        &["extern crate busbar_plugin_sdk as sdk; use sdk::records;"],
+        &["use busbar_plugin_sdk as sdk; use sdk as again; use again::ffi;"],
+        &[
+            "pub use busbar_plugin_sdk as sdk;",
+            "use crate::sdk::{wire};",
+        ],
+        &["use r#busbar_plugin_sdk as r#sdk; use r#sdk::r#records;"],
+        &[r#"const S: &str = r"\"; use busbar_plugin_sdk::records::tag;"#],
+        &[r#"const S: &[u8] = br"\"; use busbar_plugin_sdk::records::tag;"#],
+        &[r#"const S: &CStr = cr"\"; use busbar_plugin_sdk::records::tag;"#],
+    ];
+    let missed: Vec<_> = cases
+        .iter()
+        .filter(|files| named(files).is_empty())
+        .collect();
+    assert!(missed.is_empty(), "not found: {missed:#?}");
 }
 
 #[test]
