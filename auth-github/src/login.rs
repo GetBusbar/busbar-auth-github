@@ -22,7 +22,7 @@ use crate::{
 /// Cap on `/user/memberships/orgs` pages per login; further pages mark the org list truncated.
 pub(crate) const MAX_ORG_PAGES: usize = 10;
 pub(crate) const MAX_HOPS: usize = 2 + MAX_ORG_PAGES;
-pub(crate) const MAX_HOP_REPLY_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_HOP_REPLY_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ReplyFields {
@@ -310,6 +310,10 @@ impl GithubLogin {
     pub(crate) fn bearer<'f>(&self, flow: &'f Flow) -> Option<&'f SecureVec> {
         flow.state.access_token.as_ref()
     }
+
+    pub(crate) fn hop_path(&self, flow: &Flow) -> &'static str {
+        flow.state.hop.path()
+    }
 }
 
 fn given(v: Option<&str>) -> Option<&str> {
@@ -404,8 +408,7 @@ fn retry_after_header(fields: &ReplyFields, now: u64) -> Option<u64> {
 
 fn secs(v: &str) -> Option<u64> {
     (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| v.parse::<u64>().ok())
-        .flatten()
+        .then(|| v.parse::<u64>().unwrap_or(u64::MAX))
 }
 
 const MAX_LOGGED_CODE_BYTES: usize = 64;
@@ -551,7 +554,12 @@ const RFC6749_TOKEN_ERRORS: [&str; 6] = [
     "unsupported_grant_type",
     "invalid_scope",
 ];
-const USER_TOKEN_ERRORS: [&str; 3] = ["bad_verification_code", "invalid_grant", "expired_token"];
+const USER_TOKEN_ERRORS: [&str; 4] = [
+    "bad_verification_code",
+    "invalid_grant",
+    "expired_token",
+    "unverified_user_email",
+];
 const OPERATOR_TOKEN_ERRORS: [&str; 3] = [
     "incorrect_client_credentials",
     "redirect_uri_mismatch",

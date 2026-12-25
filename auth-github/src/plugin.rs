@@ -213,19 +213,23 @@ fn token_form(hop: &HopSpec, secret: &[u8]) -> Result<SecureVec, Fail> {
     Ok(body)
 }
 
+fn warn_if_truncated(h: &impl HostExt, truncated: bool) {
+    if truncated {
+        say(
+            h,
+            level::WARN,
+            "the org list is truncated: org groups past the page limit are not granted",
+        );
+    }
+}
+
 fn ended<'w>(h: &impl HostExt, done: Done, out: Login<'w, Later>) -> Result<Replied<'w>, Fail> {
     match done {
         Done::Identity {
             principal,
             truncated,
         } => {
-            if truncated {
-                say(
-                    h,
-                    level::WARN,
-                    "the org list is truncated: org groups past the page limit are not granted",
-                );
-            }
+            warn_if_truncated(h, truncated);
             let mut id = out.allow(&principal.id)?;
             for group in principal.groups() {
                 id.group(group)?;
@@ -243,7 +247,7 @@ fn ended<'w>(h: &impl HostExt, done: Done, out: Login<'w, Later>) -> Result<Repl
             Err(outage(
                 retry_after,
                 status,
-                "GitHub could not be reached or did not answer",
+                "GitHub could not complete the sign-in request",
             ))
         }
     }
@@ -469,7 +473,11 @@ impl Github {
                 Step::Send(hop) => match self.send(cx, &hop, login.bearer(&flow)).await {
                     Ok(a) => answer = Some(a),
                     Err(fail) => {
-                        say(h, level::WARN, "the GitHub hop failed");
+                        say(
+                            h,
+                            level::WARN,
+                            &format!("the GitHub hop failed (hop {})", login.hop_path(&flow)),
+                        );
                         return Err(fail);
                     }
                 },

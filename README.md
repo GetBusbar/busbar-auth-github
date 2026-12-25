@@ -48,6 +48,7 @@ identity-providers:
     settings:
       client_id: Iv1.abc123
       client_secret: { env: GITHUB_CLIENT_SECRET }
+      authorize_base: https://github.com
 ```
 
 The plugin declares `LOGIN` only, not `VERIFY`/`VERIFY_IO`, so it cannot verify inbound callers. Do
@@ -73,7 +74,7 @@ until the host implements that route.
 | `client_secret` | secret reference | *(required)* | Core binds the reference to a secret handle before `check`/`open`. Only the token exchange uses the secret |
 | `scopes` | array of strings | `["read:org","read:user"]` | Each entry must be an RFC 6749 §3.3 scope token (no spaces, `"`, `\` or control characters). Scopes the host requests at begin are appended after the configured ones; entries that are not valid scope tokens are dropped and duplicates removed |
 | `api_base` | string | `https://api.github.com` | REST API base; GHES: `https://<host>/api/v3`. Also defines the identity domain. Credentials, query, fragment, whitespace and control characters are refused |
-| `authorize_base` | string | `https://github.com` | Browser authorization base; GHES: `https://<host>`. Credentials, query and fragment are refused |
+| `authorize_base` | string | `https://github.com` | Browser authorization base; GHES: `https://<host>`. Credentials, query and fragment are refused. Core requires `authorize_base` to be set explicitly (even to its default) to serve hosted login; omitting it hides the sign-in button and answers 404 on sign-in. A non-loopback `http://` value passes plugin validation but is unusable to core (use `https://` for non-loopback origins) |
 | `token_base` | string | `https://github.com` | Token endpoint base; GHES: `https://<host>`. Credentials, query and fragment are refused |
 | `fetch_orgs` | bool | `true` | `false` skips the organization lookup and emits only the user grant. `true` requires `scopes` to include `read:org`, `write:org`, `admin:org` or `user` |
 | `ca_cert_pem` | PEM string | *(none)* | Instance CA for GitHub Enterprise Server. Core parses it during binding and passes a trust handle |
@@ -98,6 +99,8 @@ and the REST API at `https://<host>/api/v3`:
 identity-providers:
   ghes:
     module: github
+    # Required when GHES resolves to a private/internal IP address; core refuses private egress without it.
+    private_reach: true
     settings:
       client_id: Iv1.abc123
       client_secret: { env: GHES_CLIENT_SECRET }
@@ -105,6 +108,10 @@ identity-providers:
       authorize_base: https://ghe.corp.example
       token_base: https://ghe.corp.example
 ```
+
+If your GHES host resolves to a private or internal IP address, set `private_reach: true` on the
+`identity-providers:` instance; core refuses egress to private addresses without it, causing every
+hop to fail.
 
 ## Behavior
 
@@ -128,8 +135,8 @@ A login sends at most 12 hops (token, `/user`, 10 org pages); a further hop is a
   `server_error`, `temporarily_unavailable`, `redirect_uri_mismatch` and `application_suspended`,
   which are outages (the provider `error` takes precedence over missing fields); a callback without
   such an `error` that is missing or has an empty `code` or `redirect_uri` (no hop is made); a `401` from `/user` or `/user/memberships/orgs`; a token-endpoint `400`/`401` carrying an RFC 6749
-  §5.2 error or `bad_verification_code`/`invalid_grant`/`expired_token`. In a `2xx` token response,
-  only `bad_verification_code`, `invalid_grant` and `expired_token` count as credential errors.
+  §5.2 error or `bad_verification_code`/`invalid_grant`/`expired_token`/`unverified_user_email`. In a `2xx` token response,
+  only `bad_verification_code`, `invalid_grant`, `expired_token` and `unverified_user_email` count as credential errors.
 - **Outage (`F_UNAVAILABLE`):** transport failures (a FETCH timeout propagates as `F_TIMEOUT`), redirects, `5xx`, `429`, rate-limit `403`, any
   other unexpected status, operator errors (`incorrect_client_credentials`, `redirect_uri_mismatch`,
   `application_suspended`), and `2xx` replies without a usable bearer token, user profile or
@@ -165,7 +172,7 @@ org list was truncated. Duplicate org IDs across pages yield one grant.
 
 ### Limits
 
-- Each hop sets FETCH `max_body` to **256 KiB**; an oversized reply is an outage.
+- Each hop sets FETCH `max_body` to **1 MiB**; an oversized reply is an outage.
 - User and org logins must be 1–64 bytes of ASCII letters, digits, `-` or `_`; anything else makes
   the reply an outage. Profile names with control, Unicode format (`Cf`) or line/paragraph
   separator characters are replaced by the login; longer than 256 characters are truncated.

@@ -227,6 +227,187 @@ fn hop_headers_stay_inline_for_oauth_hops_and_spill_above_four() {
     );
 }
 
+struct LogHost {
+    logs: std::cell::RefCell<Vec<(u32, String)>>,
+}
+
+impl LogHost {
+    fn new() -> Self {
+        Self {
+            logs: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl HostExt for LogHost {
+    fn now_ns(&self) -> u64 {
+        0
+    }
+    fn now_s(&self) -> u64 {
+        0
+    }
+    fn mono_ns(&self) -> u64 {
+        0
+    }
+    fn random<const N: usize>(&self) -> Result<[u8; N], busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn random_vec(&self, _len: usize) -> Result<Vec<u8>, busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn random_into(&self, _buf: &mut [u8]) -> Result<(), busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn digest_into(
+        &self,
+        _h: Hash,
+        _data: &[u8],
+        _out: &mut Digest,
+    ) -> Result<(), busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn hmac_into(
+        &self,
+        _h: Hash,
+        _key: &[u8],
+        _data: &[u8],
+        _out: &mut Digest,
+    ) -> Result<(), busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn hmac_parts_into(
+        &self,
+        _h: Hash,
+        _key: &[u8],
+        _parts: &[&[u8]],
+        _out: &mut Digest,
+    ) -> Result<(), busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn pbkdf2_sha256_into(
+        &self,
+        _password: &[u8],
+        _salt: &[u8],
+        _iterations: u32,
+        _out: &mut Digest,
+    ) -> Result<(), busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn hash_stream(
+        &self,
+        _h: Hash,
+    ) -> Result<busbar_plugin_sdk::host::HashStream<'_>, busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn verify(
+        &self,
+        _sig: busbar_plugin_sdk::host::Sig,
+        _key: busbar_plugin_sdk::host::Key<'_>,
+        _msg: &[u8],
+        _signature: &[u8],
+    ) -> Result<bool, busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn sign(
+        &self,
+        _alg: busbar_plugin_sdk::host::SignAlg,
+        _pkcs8: &[u8],
+        _msg: &[u8],
+    ) -> Result<Vec<u8>, busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn aead_seal(
+        &self,
+        _key: &[u8],
+        _aad: &[u8],
+        _plaintext: &[u8],
+    ) -> Result<Vec<u8>, busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn aead_open(
+        &self,
+        _key: &[u8],
+        _nonce: &[u8; 12],
+        _aad: &[u8],
+        _sealed: &[u8],
+    ) -> Result<busbar_plugin_sdk::host::Plaintext, busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn aead_seal_explicit_into(
+        &self,
+        _key: &[u8],
+        _nonce: &[u8; 12],
+        _aad: &[u8],
+        _plaintext: &[u8],
+        _out: &mut Vec<u8>,
+    ) -> Result<(), busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn aead_open_into(
+        &self,
+        _key: &[u8],
+        _nonce: &[u8; 12],
+        _aad: &[u8],
+        _sealed: &[u8],
+        _out: &mut Vec<u8>,
+    ) -> Result<(), busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn aes_ctr_into(
+        &self,
+        _key: &[u8],
+        _iv: &[u8; 16],
+        _data: &[u8],
+        _out: &mut Vec<u8>,
+    ) -> Result<(), busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn rsa_oaep_sha1_encrypt(
+        &self,
+        _public: busbar_plugin_sdk::host::Key<'_>,
+        _plaintext: &[u8],
+    ) -> Result<Vec<u8>, busbar_plugin_sdk::host::CryptoErr> {
+        Err(busbar_plugin_sdk::host::CryptoErr::Unavailable)
+    }
+    fn log(&self, level: u32, msg: &str) {
+        self.logs.borrow_mut().push((level, msg.to_owned()));
+    }
+    fn log_error(&self, _level: u32, _error: u16, _msg: &str) {}
+    fn log_enabled(&self, _level: u32) -> bool {
+        true
+    }
+    fn deployment_id(&self) -> Option<busbar_plugin_sdk::host::DeploymentId> {
+        None
+    }
+    fn service(
+        &self,
+        _id: u64,
+        _call: &busbar_plugin_sdk::types::Call<'_>,
+        _answer: &mut [u8],
+    ) -> (busbar_plugin_sdk::types::Status, usize) {
+        (busbar_plugin_sdk::types::Status::FAULT, 0)
+    }
+    fn child<'a>(
+        &self,
+        _payload: &'a [u8],
+    ) -> busbar_plugin_sdk::need::need::NeedFut<'a, busbar_plugin_sdk::host::ChildAnswer> {
+        unimplemented!()
+    }
+}
+
+#[test]
+fn truncated_org_list_logs_a_warning_and_non_truncated_stays_silent() {
+    let host = LogHost::new();
+    warn_if_truncated(&host, false);
+    assert!(host.logs.borrow().is_empty());
+
+    warn_if_truncated(&host, true);
+    let logs = host.logs.borrow();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].0, level::WARN);
+    assert!(logs[0].1.contains("org list is truncated"), "{}", logs[0].1);
+}
+
 #[cfg(feature = "golden")]
 mod complete_entry {
     use super::*;

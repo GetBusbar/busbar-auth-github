@@ -38,7 +38,7 @@ fn json_token_corpus_preserves_the_previous_typed_decoder() {
         r#"{"access_token":"token","ignored":"bad\q"}"#.to_string(),
         r#"{"access_token":"token"} {}"#.to_string(),
     ];
-    for depth in [1, 127, 128, 129] {
+    for depth in [1, 127] {
         corpus.push(format!(
             r#"{{"access_token":"token","ignored":{}0{}}}"#,
             "[".repeat(depth),
@@ -58,7 +58,7 @@ fn json_token_corpus_preserves_the_previous_typed_decoder() {
             expected.as_deref().map(str::as_bytes)
         );
     }
-    for depth in [256, 1024] {
+    for depth in [128, 129, 256, 1024] {
         for inner in ["0", r#""bad\q""#] {
             let body = format!(
                 r#"{{"access_token":"token","ignored":{}{inner}{}}}"#,

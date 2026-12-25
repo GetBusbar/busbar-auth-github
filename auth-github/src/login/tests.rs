@@ -475,6 +475,10 @@ fn the_retry_hint_reads_seconds_dates_and_resets_against_the_clock() {
     assert_eq!(retry_hint(&fields(&[("retry-after", "120")]), 5), Some(120));
     assert_eq!(retry_hint(&fields(&[("retry-after", "0")]), 5), Some(0));
     assert_eq!(
+        retry_hint(&fields(&[("retry-after", "99999999999999999999")]), 5),
+        Some(u64::MAX)
+    );
+    assert_eq!(
         retry_hint(
             &fields(&[("retry-after", "Thu, 01 Jan 1970 00:10:00 GMT")]),
             100
@@ -859,6 +863,18 @@ fn token_response_2xx_with_error_field_is_rejected() {
         parse_access_token("{"),
         Err(TokenError::Malformed)
     ));
+}
+
+#[test]
+fn unverified_user_email_declines_instead_of_reporting_an_outage() {
+    let l = login();
+    for status in [200, 400] {
+        let (_, end) = run(
+            &l,
+            vec![reply(status, r#"{"error":"unverified_user_email"}"#)],
+        );
+        assert!(is_decline(&end), "status {status}: {end:?}");
+    }
 }
 
 #[test]
